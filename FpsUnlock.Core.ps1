@@ -2,9 +2,9 @@
 Set-StrictMode -Version Latest
 
 $script:BackendRelease = [ordered]@{
-    version = '7.1.0'
-    url = 'https://github.com/z3lx/genshin-unlock/releases/download/7.1.0/mod.zip'
-    sha256 = '7a46202bb2e7065fc226587499850b14bd901e8d3adb2b1e89afbb15915b3ddc'
+    version = '7.2.0'
+    url = 'https://github.com/z3lx/genshin-unlock/releases/download/7.2.0/mod.zip'
+    sha256 = '188b1b71c500a5e87d2b01e2de2d4efe6da99fd9119a7430a862cbf5ea9b8910'
 }
 
 function Write-FpsJson {
@@ -23,7 +23,7 @@ function Read-FpsSettings {
     param([string]$Root)
     $path = Join-Path $Root 'settings.json'
     if (!(Test-Path -LiteralPath $path)) {
-        return [pscustomobject]@{ schemaVersion = 1; fps = 120; gamePath = ''; backgroundThrottle = $false }
+        return [pscustomobject]@{ schemaVersion = 1; fps = 120; gamePath = ''; backgroundThrottle = $false; externalDisplay = 'Off' }
     }
     try {
         $settings = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -34,10 +34,44 @@ function Read-FpsSettings {
             $settings.gamePath -isnot [string] -or $settings.backgroundThrottle -isnot [bool]) {
             throw 'Invalid settings schema'
         }
+        if (!$settings.PSObject.Properties['externalDisplay']) {
+            $settings | Add-Member -NotePropertyName externalDisplay -NotePropertyValue 'Off'
+        }
+        if ($settings.externalDisplay -isnot [string] -or
+            $settings.externalDisplay -notin @('Off', 'Scale', 'FrameGen', 'Both')) {
+            throw 'externalDisplay 必须是 Off、Scale、FrameGen 或 Both。'
+        }
         return $settings
     } catch {
         throw "settings.json 无法读取或配置无效，请检查该文件。详细信息：$($_.Exception.Message)"
     }
+}
+
+function Get-FpsExternalProgram {
+    param([string]$Root)
+    if ([Environment]::OSVersion.Version.Build -lt 19041) { throw '外部显示需要 Windows 10 2004 或更高版本。' }
+    $program = Join-Path $Root 'work\external\ExternalDisplay.exe'
+    if (!(Test-Path -LiteralPath $program -PathType Leaf)) {
+        Write-Host '首次使用，正在本地编译外部显示程序。'
+        & (Join-Path $Root 'external\Build.ps1')
+        if (!(Test-Path -LiteralPath $program -PathType Leaf)) { throw '构建未生成 ExternalDisplay.exe。' }
+    }
+    return $program
+}
+
+function Start-FpsExternalDisplay {
+    param(
+        [string]$Program,
+        [ValidateSet('Scale', 'FrameGen', 'Both')][string]$DisplayMode,
+        [ValidateSet('Auto', 'NVOFA2x2', 'HLSL')][string]$MotionBackend = 'Auto',
+        [ValidateSet('2','4')][string]$FrameMultiplier = '4'
+    )
+    $games = @(Get-Process -Name YuanShen, GenshinImpact -ErrorAction SilentlyContinue)
+    if ($games.Count -ne 1) { throw '请先正常启动一个原神客户端，进入窗口化游戏后再运行外部显示。' }
+    Write-Host "外部显示 $DisplayMode。请切回游戏，实际可用的快捷键见下方。"
+    Write-Host '超分需使用小于桌面的窗口。菜单中保持超分和插帧，光标随画面映射。按暂停快捷键可返回原窗口。'
+    & $Program $games[0].Id $DisplayMode $MotionBackend $FrameMultiplier
+    if ($LASTEXITCODE -ne 0) { throw "外部显示退出码 $LASTEXITCODE。请查看上方的错误详情，检查窗口模式及系统捕获权限。" }
 }
 
 function Resolve-FpsGamePath {

@@ -1,0 +1,220 @@
+#pragma once
+#include "Window.h"
+#include "Tests.h"
+
+inline void testFrameHud(Gpu& gpu) {
+    HudCounters stats;
+    stats.sample(0,true,1000);
+    // 60 originals, 240 submitted and only 228 confirmed over one second.
+    for (UINT i=1;i<=4;++i) {
+        stats.inputs += 15;
+        stats.submitted += 60;
+        stats.sample(.25*i,true,1000+i*57);
+    }
+    require(stats.values.input==600 && stats.values.output==2280 && stats.values.confirmed,
+            "HUD must distinguish displayed and submitted rates");
+    stats.submitted += 30;
+    stats.inputs += 15;
+    stats.sample(1.25,false,0);
+    require(!stats.values.confirmed && stats.values.output==2100, "Missing DXGI statistics mislabeled");
+    for (UINT i=1;i<=5;++i) {
+        stats.inputs += 15;
+        stats.submitted += 30;
+        stats.sample(1.25+i*.25,true,i*30);
+    }
+    require(stats.values.confirmed && stats.values.output==1200, "HUD did not recover at 2x");
+    stats.sample(4.,true,200);
+    require(stats.values.output<0, "Stale HUD after pause");
+
+    FrameHud hud;
+    auto surface = gpu.make({320,92});
+    constexpr float bg[]{.25f,.25f,.25f,1.f};
+    auto paint = [&](HudValues values) {
+        gpu.ctx->ClearRenderTargetView(surface.rtv.get(),bg);
+        hud.counters.values = values;
+        hud.draw(gpu, surface.rtv.get());
+        return readback(gpu, surface.tex.get());
+    };
+    auto image = paint({600,2398,4,true});
+    auto other = paint({600,1196,2,true});
+    auto raw = paint({600,2398,4,false});
+    unsigned labels = 0, digits = 0, rates = 0;
+    for (unsigned y=0;y<92;y++) for (unsigned x=0;x<320;x++) {
+        unsigned i = y*320+x;
+        if (x<12 || y<12 || x>=298 || y>=78)
+            require(image[i]==image[0],"HUD changed pixels outside its bounds");
+        if (x>=114 && x<219 && y<38) labels += raw[i]!=image[i];
+        if (x>=114 && x<219 && y>=38) digits += other[i]!=image[i];
+        if (x>=220 && y>=38) rates += other[i]!=image[i];
+    }
+    require(labels>30 && digits>30 && rates>30,"HUD text or multiplier not drawn");
+    require(hud.markIdle(4) && !hud.markIdle(4) && hud.counters.values.output==0 &&
+            hud.counters.values.rate==4,"Idle HUD must retain the chosen multiplier");
+    require(hud.markIdle(2) && !hud.markIdle(2) && hud.counters.values.rate==2,
+            "Idle HUD did not display the manual change");
+    hud.reset();
+    require(hud.counters.values.input<0 && hud.counters.values.rate==1,"HUD did not reset");
+    puts("PASS: HUD 60 in / 228 displayed / 240 sent, fallback label, 2x recovery, bounds and reset.");
+}
+
+// Exercise real composition without changing the desktop pointer, focus or input.
+inline void testMenuPointer(Gpu& gpu, Display& display, Pipeline& pipe, Capture& output) {
+    const RECT src{-1200,100,-559,461}, fitted{0,90,1281,811};
+    auto check = [&](POINT pt, LONG x, LONG y) {
+        auto result = menuPosition(pt, src, fitted);
+        require(result.x == x && result.y == y, "Wrong cursor hotspot in fitted viewport");
+    };
+    check({-1200,100},0,90);
+    check({-880,280},640,450);
+    check({-560,460},1280,810);
+    POINT center = menuPosition({960,540},{277,156,1643,924},{0,0,1920,1079});
+    require(center.x==960 && center.y==540, "1366x768 menu center shifted");
+
+    auto arrow = static_cast<HCURSOR>(LoadImageW(nullptr, IDC_ARROW, IMAGE_CURSOR, 32, 32, LR_SHARED));
+    require(arrow != nullptr, "No arrow cursor");
+    auto before = display.hud.counters.submitted;
+    PointerLayer layer(gpu, display.composition.get(), display.visual.get());
+    auto verify = [&](bool left, bool right) {
+        auto end = GetTickCount64() + 2000;
+        while (GetTickCount64() < end) {
+            WaitForSingleObject(output.ready->get(), 25);
+            Frame f = output.next();
+            if (!f) continue;
+            auto texture = Capture::texture(f);
+            auto pixels = readback(gpu, texture.get());
+            D3D11_TEXTURE2D_DESC d{};
+            texture->GetDesc(&d);
+            f.Close();
+            if (d.Width < 320 || d.Height < 180) continue;
+            auto visible = [&](int at) {
+                int match = 0;
+                for (int y=96; y<160; ++y) for (int x=at-5; x<at+40; ++x)
+                    match += ((pixels[y*d.Width+x] ^ pixels[y*d.Width+150]) & 0xffffffu) != 0;
+                return match > 15;
+            };
+            if (visible(60)==left && visible(240)==right) return;
+        }
+        throw std::runtime_error("Menu pointer movement or removal missing from WGC output");
+    };
+    layer.move(arrow, {60,110});
+    verify(true,false);
+    layer.move(arrow, {240,110});
+    verify(false,true);
+    require(display.hud.counters.submitted == before, "Cursor motion counted as game frames");
+    // With the icon still visible, submit four 4x source pairs to the same
+    // FSR swap chain and confirm both visual layers survive the new presents.
+    require(pipe.scale && pipe.generate && display.visible, "Test needs active upscaling + interpolation");
+    for (int pair=0; pair<4; ++pair) {
+        const auto path = pipe.prepareMotion();
+        for (int i=1; i<=3; ++i) {
+            pipe.synthesize(path, float(i)*.25f);
+            display.present(pipe, true, 1, 4);
+        }
+        display.present(pipe, false, 1, 4);
+    }
+    require(display.visible && display.hud.counters.submitted == before+16,
+            "Cursor interrupted the 4x presentation sequence");
+    verify(false,true);
+    layer.clear();
+    verify(false,false);
+    puts("PASS: pointer visible throughout FSR + 4x, 12 generated + 4 original presents.");
+    puts("PASS: menu cursor mapping, bars, negative origin, static scene movement/removal, unchanged FPS count.");
+}
+
+// Capture only the two temporary test windows, never the desktop.
+inline void testWindow(Gpu& gpu) {
+    const RECT source{40,40,200,130}, dest{40,40,360,220};
+    Window sample(source, false);
+    sample.show();
+    UpdateWindow(sample.hwnd);
+    puts("Testing source capture.");
+    DwmFlush();
+    Capture input(gpu, sample.hwnd);
+    Display display(gpu, dest, sample.hwnd);
+    Pipeline pipe(gpu, extent(source), extent(dest), true, true);
+    auto waitFor = [&](Capture& capture, HWND which, bool paint, DWORD color) {
+        bool enabled = true;
+        auto limit = GetTickCount64() + 3500;
+        while (GetTickCount64() < limit && messages(enabled)) {
+            if (paint) {
+                HDC dc = GetDC(which);
+                RECT r{};
+                GetClientRect(which, &r);
+                auto brush = CreateSolidBrush(RGB(color >> 16, color >> 8, color));
+                FillRect(dc, &r, brush);
+                DeleteObject(brush);
+                ReleaseDC(which, dc);
+                GdiFlush();
+            }
+            WaitForSingleObject(capture.ready->get(), 30);
+            auto f = capture.next();
+            if (!f) continue;
+            auto tex = Capture::texture(f);
+            auto pixels = readback(gpu, tex.get());
+            auto crop = clientCrop(which, screenClient(which), f.ContentSize());
+            if (crop && (pixels[pixels.size()/2+pixels.size()/8] & 0xffffff) == color) {
+                if (paint) {
+                    pipe.push(tex.get(), *crop);
+                    pipe.push(tex.get(), *crop);
+                    pipe.interpolate();
+                    display.present(pipe, true);
+                }
+                f.Close();
+                return;
+            }
+            f.Close();
+        }
+        throw std::runtime_error(paint ? "Source WGC capture failed" : "Overlay verification failed");
+    };
+    waitFor(input, sample.hwnd, true, 0x3060b0);
+    // Confirm that a fully covered source continues to update independently of our overlay.
+    waitFor(input, sample.hwnd, true, 0xad4830);
+    // Drive an actual flip-model swap chain at two presents per source.
+    // No game windows, capture targets or hotkeys are used for this check.
+    display.hud.reset();
+    const auto start = GetTickCount64();
+    do {
+        display.hud.source(display.swap.get(),2,GetTickCount64()*.001);
+        display.present(pipe,true,1,2);
+        display.present(pipe,false,1,2);
+    } while (GetTickCount64()-start < 1600);
+    const auto& h = display.hud.counters.values;
+    printf("Window HUD: input %.1f | %s %.1f | %ux\n", h.input*.1,
+           h.confirmed ? "displayed" : "submitted",h.output*.1,h.rate);
+    require(h.input>0 && h.output>0 && h.rate==2,"No running HUD rate");
+    puts("Testing presentation.");
+    auto overlay = display.window.hwnd;
+    require(!sourceInFront(sample.hwnd, overlay), "Overlay started below source");
+    HWND focus = GetForegroundWindow();
+    // Reproduce a foreground game moving itself to the top of the topmost band.
+    sample.show();
+    require(sourceInFront(sample.hwnd, overlay), "Test could not raise source");
+    Sleep(65);
+    display.present(pipe, false);
+    require(!sourceInFront(sample.hwnd, overlay), "Overlay did not recover from reordering");
+    // Also exercise loss of the topmost flag, e.g. after a display mode switch.
+    check_bool(SetWindowPos(overlay, HWND_NOTOPMOST, 0,0,0,0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+    require(sourceInFront(sample.hwnd, overlay), "Test could not demote overlay");
+    Sleep(65);
+    display.present(pipe, false);
+    require(!sourceInFront(sample.hwnd, overlay) && (GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_TOPMOST),
+            "Overlay did not restore topmost state");
+    display.hide();
+    sample.show();
+    display.present(pipe, false);
+    require(IsWindowVisible(overlay) && !sourceInFront(sample.hwnd, overlay), "Overlay did not recover on resume");
+    require(GetForegroundWindow() == focus, "Overlay activation changed foreground window");
+    puts("PASS: layer order, topmost recovery, resume and focus preservation.");
+    // Temporarily make the helper window eligible for WGC during this test.
+    SetWindowLongPtrW(overlay, GWL_EXSTYLE, GetWindowLongPtrW(overlay, GWL_EXSTYLE) &
+                      ~LONG_PTR(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+    DwmFlush();
+    Capture output(gpu, overlay);
+    display.present(pipe, false);
+    waitFor(output, display.window.hwnd, false, 0xad4830);
+    testMenuPointer(gpu, display, pipe, output);
+    require(GetForegroundWindow()==focus, "Cursor test changed focus");
+    display.hide();
+    require(!IsWindowVisible(display.window.hwnd), "Failed to hide overlay");
+    puts("PASS: WGC source -> GPU interpolation/FSR -> DirectComposition -> WGC output, hide.");
+}

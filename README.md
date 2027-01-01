@@ -1,12 +1,159 @@
-# 原神 FPS 自定义上限脚本
+# 原神 FPS 自定义上限、外部超分与插帧
+
+## 下载即用 · Windows x64
+
+在 [最新 Release](https://github.com/Suzunei/genshin-fps-unlimiter/releases/latest) 的 **Assets** 中下载文件名以 **`-win-x64.zip`** 结尾的压缩包。GitHub 自动生成的 Source code 压缩包需要自行编译。
+
+1. 完整解压到可写目录，保留所有子目录。无需安装 Visual Studio 或 ReShade。
+2. 用官方启动器进入游戏，选择小于桌面分辨率的窗口模式。
+3. 双击 **`external.cmd`**，保留控制台并切回游戏。默认开启 FSR 1 和 4× 插帧。按 **Ctrl+Alt+F7** 手动切换 4× 和 2×。
+
+只用超分插帧时，无需运行 `start.cmd`。它是可选的[解帧启动器](#解帧启动器的使用方法)，需要关闭游戏并使用与客户端版本匹配的第三方后端。请先阅读[故障排查与边界](#故障排查与边界)。
+
+## 项目说明
 
 Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上限 **120 FPS**，可设置 **10–1000** 的整数。国服 `YuanShen.exe` 与国际服 `GenshinImpact.exe` 均可用。
 
-脚本负责设置、下载校验与启动，实际解除 60 FPS 上限由 [z3lx/genshin-unlock](https://github.com/z3lx/genshin-unlock) 的原生后端完成。已固定并校验的版本为 **7.1.0**，适配原神 **7.1**；游戏更新后需要相应后端版本。没有使用写死的游戏内存地址。
+脚本负责设置、下载校验与启动，实际解除 60 FPS 上限由 [z3lx/genshin-unlock](https://github.com/z3lx/genshin-unlock) 的原生后端完成。已固定并校验的版本为 **7.2.0**，适配原神 **7.2**；游戏更新后需要相应后端版本。没有使用写死的游戏内存地址。
 
-## 最快开始
+## 外部超分与插帧
 
-从 GitHub 克隆或下载本仓库后，无需复制配置示例；没有 `settings.json` 时脚本自动使用默认配置，成功启动或保存设置后会生成该文件。首次启动会下载并校验后端，因此需要访问 GitHub。仓库不包含本机配置、缓存或上游二进制。
+**已通过官方启动器进入游戏时，直接双击 `external.cmd`。** 这个入口使用独立的 Windows 程序，仅捕获原神窗口，不启动解帧后端，不加载游戏插件，不读取或改写游戏进程内存。无需管理员权限，也不依赖 `settings.json` 中的客户端路径或解帧后端版本。
+
+1. 在原神中选择**窗口模式**，把窗口设得比桌面小。1080p 屏幕建议先试 1600×900 或 1280×720，游戏内设为 60 FPS，尽量保持稳定。只调低游戏内渲染精度不会缩小捕获窗口。
+2. 双击 `external.cmd`，保留控制台，切回原神并进入场景。默认同时启用空间超分与插帧。在游戏内唤出鼠标或打开菜单时，超分和插帧继续运行，倍率保持不变。切换应用或最小化游戏时自动暂停。游戏回到前台时覆盖层会恢复显示。显示期间每隔约 50 毫秒检查一次窗口顺序，发现原窗口挡住画面时自动将覆盖层移回上方，输入焦点仍留给游戏。
+3. 以控制台显示的实际快捷键为准。插帧时按 **Ctrl+Alt+F7** 在 4× 和 2× 之间切换，被占用时改用 **Ctrl+Alt+F6**。**Ctrl+Alt+F8** 暂停或恢复，被占用时改用 **Ctrl+Alt+F9**。**Ctrl+Alt+End** 退出外部显示，被占用时改用 **Ctrl+Alt+F10**。快捷键全部不可用时，程序仍会正常启动，可切到其他窗口暂时隐藏，关闭控制台即可退出。游戏窗口关闭后程序也会退出。每 5 秒控制台打印一次源帧、生成帧和提交帧的速率。提交帧率不代表实际显示帧率或游戏逻辑帧率。开启插帧后，控制台还会列出这一段时间内跳过的重复帧数（WGC repeats）和最近一次提交的刷新周期数（sync）。
+
+| 参数 | 效果 |
+| --- | --- |
+| `-ExternalDisplay Both` | 放大到当前显示器并插帧，独立入口默认值 |
+| `-ExternalDisplay Scale` | 只用 FSR 1 等比例放大和锐化 |
+| `-ExternalDisplay FrameGen` | 只插帧，保持原游戏窗口大小和位置 |
+| `-ExternalDisplay Off` | 关闭随解帧启动的外部显示，原启动器默认值 |
+| `-FrameMultiplier 2` 或 `-FrameMultiplier 4` | 指定本次启动的插帧倍率，默认 4×，适用于 `Both` 和 `FrameGen` |
+
+```powershell
+# 独立使用，连接唯一一个已运行的原神客户端，不保存参数
+.\fps-unlock.ps1 -Mode External -ExternalDisplay Both
+.\fps-unlock.ps1 -Mode External -ExternalDisplay FrameGen
+
+# 可选，解帧后端与游戏版本兼容时，配置 start.cmd 随游戏启动外部显示
+.\fps-unlock.ps1 -Mode Configure -Fps 60 -ExternalDisplay Both
+# 取消随游戏启动，帧率上限可另用 -Fps 调回
+.\fps-unlock.ps1 -Mode Configure -ExternalDisplay Off
+```
+
+### 光流与回退
+
+双击 `external.cmd` 即可使用默认的 `Auto`。控制台出现 `Motion: NVOFA 4x4` 表示已初始化 NVIDIA 硬件光流。若渲染端主动共享了同帧颜色、深度和 MV，优先使用几何数据。命令行的 `-MotionBackend` 只影响本次启动，在 `Both` 和 `FrameGen` 下生效。切换前请退出上一次外部显示，游戏可以保持运行。
+
+| 参数 | 选择方式 |
+| --- | --- |
+| `Auto` | 依次使用共享深度与 MV、NVOFA、HLSL。NVOFA 优先选择 4×4 网格，不支持时尝试 2×2 或 1×1 |
+| `NVOFA2x2` | 仍优先使用共享深度与 MV，回退到 NVOFA 时优先用更密的 2×2 网格，开销通常更高 |
+| `HLSL` | 强制使用窗口捕获和 8×8 多尺度块匹配，跳过共享和硬件光流 |
+
+```powershell
+.\external.cmd -MotionBackend NVOFA2x2
+.\external.cmd -MotionBackend HLSL
+```
+
+两种 NVOFA 模式都通过 [NVIDIA Optical Flow API](https://docs.nvidia.com/video-technologies/optical-flow-sdk/nvofa-programming-guide/index.html) 读取两张独立的亮度纹理，在一次调用中输出前向和反向光流以及各自的匹配代价。着色器在中间帧位置分别反推前后帧的采样位置，再检查往返误差、投影是否越界、匹配代价和颜色差。只有一个方向可信时采用这一侧的样本，两个方向都不可靠时保留当前帧像素，避免把遮挡前后的不同物体叠在一起。
+
+显卡或驱动不支持、初始化失败、光流执行出错时，程序会在控制台说明原因并切到 HLSL。执行出错时会用已经捕获的这对画面继续处理。分辨率改变或下一次启动时会按参数重新选择。运行时只从系统目录加载驱动自带的 `nvofapi64.dll`，无需单独安装 CUDA 或下载 DLL。
+
+### D3D11 跨进程帧共享
+
+自有或获授权的渲染程序可以按[采集和发布示例](external/dx11/README.md)接入。接收端会按目标窗口进程号自动查找发布端。控制台出现 `Source: D3D11 shared color` 后，每 5 秒分别统计由深度与 MV、NVOFA 和 HLSL 生成的帧数。采集层的单进程自检仍可通过 `.\external\Build.ps1 -TestLayer` 单独运行。
+
+- 连续两帧都有有效几何数据时，使用当前帧 MV 和两帧深度生成中间帧。缺少几何数据或帧号跳跃时，使用同一共享来源的两张颜色帧进行光流插帧。
+- 没有发布端、分辨率或显卡不匹配、共享流关闭或超过 80 ms 未更新时，恢复窗口捕获。切换来源会清空插帧历史，首帧直接显示。
+- [原生 DX11 采集层](external/dx11/native/README.md) 从主交换链首次 `Present` 取得设备和即时上下文，优先采集深度和真实 MV，缺少 MV 时可用深度和连续两帧的相机矩阵估算静态场景运动。提供独立 DX11 样例的运行时 Hook 和原有的编译期接口。样例首次构建后可单独更新观察器 DLL，无需重编宿主或加载 ReShade。
+- [DX11 采集插件](external/dx11/hook/README.md) 在允许插件的 ReShade 宿主中使用公开的 `DEPTH` 和 DX11 回调。插件可从像素或计算着色器识别 MV 输入，反射信息被剥离时支持为已知着色器配置槽位。没有给原神客户端安装发布端，仅运行 `external.cmd` 时仍走窗口捕获与光流路径。
+- 使用 `Both` 或 `FrameGen` 和默认的 `Auto`。控制台的 `Depth + MV` 计数大于零才说明几何插帧生效。FSR 1 只放大颜色，深度和 MV 由插帧阶段使用。
+
+### 左上角帧率统计
+
+外部显示启用时，左上角在最终画面上叠加一块半透明面板，文字不参与超分和运动估计。打开带光标的游戏菜单时面板保持显示，切回桌面或暂停时随外部显示隐藏。
+
+- **原始 FPS** 统计外部程序每秒接收并用于显示的源帧。窗口插帧模式会先剔除画面相同的重复帧。该值可能与游戏内部的渲染帧率存在差异。
+- **显示 FPS** 使用外部交换链的 DXGI 显示计数，包含已显示的原帧和生成帧。当驱动不提供连续有效的统计时，第二列以琥珀色显示 **提交 FPS**，仅代表成功提交的频率。短横线表示还在采样。
+- **倍率** 显示手动选择的 2× 或 4×，仅放大时显示 1×。切换后，下一次绘制面板时就会更新倍率。帧率约每 250 毫秒更新一次，取最近约一秒的平均值。
+
+### 手动切换插帧倍率
+
+`Both` 和 `FrameGen` 默认固定 4×。若要直接以 2× 启动，请在项目目录运行 `.\external.cmd -FrameMultiplier 2`。运行中按 **Ctrl+Alt+F7** 切换倍率。暂停、切换窗口、帧率波动和负载变化都会保留当前选择。退出后不保存倍率，下次启动时可再次指定。
+
+每对有效源帧只估算一次运动。4× 在 25%、50%、75% 处各生成一帧，再显示当前原帧。2× 只生成 50% 处的一帧。三张生成帧共享同一对原始画面。FSR 1 负责空间放大，插帧由本项目的着色器完成。
+
+控制台 `Pairs: 4x=… 2x=… real-only=…` 分别统计本周期内完成的 4× 和 2× 源帧对，以及单独显示的原帧数。NVOFA 的 `4x4` 指光流网格尺寸。
+
+### 放大时操作菜单
+
+放大模式下，[光标显示层](external/MenuPointer.h) 将游戏客户区内的系统光标映射到放大后的画面，保留黑边偏移和光标热点。光标独立于插帧和超分，静止菜单中移动光标不会计入游戏帧数。实际点击和拖动仍由原游戏窗口接收。
+
+指针在前台游戏画面内显示期间，程序临时隐藏原位置的系统光标，并在游戏未自行限制鼠标时将移动范围限制到原窗口客户区。收起光标、暂停、切换窗口或退出时会释放程序设置的限制。若系统不允许隐藏原光标，可能同时看到原光标和映射后的光标。需要操作桌面时，可切换窗口或使用控制台提示的暂停快捷键。
+
+### 重复帧与显示间隔
+
+窗口合成器可能多次送来同一张游戏画面。开启 `Both` 或 `FrameGen` 后，[GPU 比较着色器](external/CheckFrame.hlsl) 逐像素比较相邻窗口帧的 RGB，忽略 Alpha，只读回一个 4 字节的变化标记。同步读回可能等待 GPU。相同画面不会更新插帧时钟或触发光流。窗口连续约一秒只收到相同图像时，程序会单独刷新一次面板，将帧率归零。纯放大和共享纹理输入跳过这项检查。画面长时间静止时源帧统计会降低。
+
+[显示节奏控制](external/Pacing.h) 用最近最多 12 个有效间隔估算源帧率。游戏稳定在 60 FPS、屏幕为 240 Hz 时，4× 的目标是每 4.17 毫秒一帧。2× 每 8.33 毫秒一帧。暂停、切换帧来源或时间戳断开后重新建立历史。
+
+首帧、源帧时间戳未递增或间隔超过 80 毫秒时，只显示当前原帧。下一对有效源帧会继续按所选倍率插帧。
+
+### 画面和性能限制
+
+- [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) 捕获最终画面。Direct3D 11 在 GPU 上处理，DirectComposition 用不抢焦点、鼠标穿透的覆盖层显示。支持 Windows 10 2004 及以上、Windows 11、x64、D3D11 功能级别 11.0，建议使用 SDR。系统可能显示捕获边框。
+- 空间超分使用 [AMD FSR 1 的 EASU 和 RCAS](https://github.com/GPUOpen-Effects/FidelityFX-FSR/tree/a21ffb8f6c13233ba336352bdff293894c706575)。仅在窗口宽高均小于屏幕时放大，宽高比不同时保留黑边。原生分辨率下保持 1:1。
+- 窗口捕获模式从最终画面估算运动，无法取得引擎深度或几何运动矢量，和原生 FSR 3 帧生成有区别。界面文字、快速转身、遮挡和粒子附近可能有重影，等待下一帧也会增加延迟。可换成 `Scale`。
+- 60 FPS 游戏在 120 Hz 或 165 Hz 显示器上建议选 2×，在 240 Hz 显示器上可尝试 4×。刷新率或性能不足时，实际显示帧率可能低于目标，输入延迟也可能增加。此时可手动切换到 2×。生成帧只改变显示效果，游戏逻辑和输入采样率保持原样。
+- 没有画面时先确认原神在前台、已进入场景且系统允许窗口捕获。游戏自己绘制的光标已经包含在捕获画面中。若遇到光标错位，可用暂停快捷键临时操作原窗口。捕获失败时返回普通游戏窗口。
+
+### 编译与验证
+
+已生成的本机程序位于 `work\external\ExternalDisplay.exe`，无需另装运行库。此目录已由 Git 忽略。从源码首次使用时脚本会调用 `external\Build.ps1`，需要 Visual Studio 2022 的 C++ x64 工具及 Windows SDK（包含 FXC、C++/WinRT）。如 Visual Studio 安装位置已移动，可传入 `-VsRoot` 指定包含 `VC` 的安装目录。更新外部显示源码后手动重新构建。
+
+```powershell
+.\external\Build.ps1
+.\fps-unlock.ps1 -Mode ExternalTest
+# 可选的完整自检短暂显示两个测试窗口，只捕获程序自身的测试图案
+.\external\Test.ps1 -Window
+# 要求真实硬件光流成功执行，同时验证双向矢量、遮挡、模拟执行失败后的回退
+.\external\Test.ps1 -RequireNvofa
+# 双进程共享、深度遮挡、断流和恢复测试，不需要运行游戏
+.\external\Test.ps1 -SharedFrames
+# 单独构建原生 DX11 静态库，不使用 ReShade
+.\external\Build.ps1 -Native
+# 验证原始交换链、相机重投影、兼容包装接口和双进程插帧
+.\external\Build.ps1 -TestNative
+# 直接验证已构建样例的运行时 Hook、跨进程像素和 DLL 卸载
+.\external\dx11\native\lab\RunLab.ps1
+# 离线验证未改动的 NVIDIA NGX DX11 示例录制，查看 work\replay\Inspect.html
+.\external\dx11\native\replay\RunReplay.ps1
+# 只重建观察器和读回程序并复测。新工作目录首次使用时先单独运行 -LabHost
+.\external\Build.ps1 -TestLiveNative
+# 独立验证 DX11 采集插件。使用模拟的 ReShade SDK 宿主和真实 D3D11 纹理
+.\external\Build.ps1 -TestHook
+# 本机已配置的独立 ReShade 运行时，自动发现无标签的运动纹理并验证共享数据
+.\work\reshade-test\RuntimeTest.exe --camera
+```
+
+`external\fsr1\` 包含上面链接所指 AMD 版本的两个原始头文件和 [MIT 许可](external/fsr1/license.txt)。[NVIDIA 光流 SDK 5.0 的两个接口头文件](https://github.com/jp7677/dxvk-nvapi/tree/c20e78d11e72e101786868ae134fd8e5dd889299/inc/nvofapi) 放在 `external\nvof\` 中，各自保留 NVIDIA 的 MIT 许可。着色器编译进 EXE，运行时无需联网。
+
+### 构建便携版
+
+在项目根目录中运行以下命令，用 `-BackendArchive` 指定[固定版本的上游原始压缩包](https://github.com/z3lx/genshin-unlock/releases/download/7.2.0/mod.zip)。若 `cache` 下已有校验通过的 `mod-7.2.0.zip`，可以省略这个参数。
+
+```powershell
+.\Package.ps1 -Version v1.0.0 -BackendArchive 'D:\Downloads\mod.zip'
+```
+
+脚本单独编译外部显示程序，核对上游发布包的 SHA256，并将 Windows x64 ZIP 与校验文件写入 `work\releases`。可用 `-VsRoot` 指定编译工具目录。打包不会覆盖正在运行的显示程序，也不会复制游戏路径、个人配置或测试记录。
+
+## 解帧启动器的使用方法
+
+从 GitHub 克隆或下载本仓库后，无需复制配置示例；没有 `settings.json` 时脚本自动使用默认配置，成功启动或保存设置后会生成该文件。便携版附带已校验的上游原始发布包，首次启动可从包内安装后端。从源码启动且没有本地缓存时，需要访问 GitHub 下载后端。源码仓库不包含本机配置、缓存或上游二进制。
 
 1. 先正常关闭原神。
 2. 双击本目录的 **start.cmd**。
@@ -53,12 +200,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fps-unlock.ps1 -Mode S
 
 ## 下载、离线安装和更新
 
-首次启动缺少后端时，会从原作者 GitHub 发布地址下载。安装前验证发布包 SHA256，每次启动再验证 `loader.exe` 和 `plugin.dll` 的文件哈希。
+首次启动缺少后端时，优先检查随包提供的缓存。没有匹配的缓存时会从原作者 GitHub 发布地址下载。安装前验证发布包 SHA256，每次启动再验证 `loader.exe` 和 `plugin.dll` 的文件哈希。
 
-已核对的 [7.1.0 发布页](https://github.com/z3lx/genshin-unlock/releases/tag/7.1.0) 与 [mod.zip 下载](https://github.com/z3lx/genshin-unlock/releases/download/7.1.0/mod.zip)，SHA256 来自 [GitHub 发布资产](https://github.com/z3lx/genshin-unlock/releases/expanded_assets/7.1.0)：
+已核对的 [7.2.0 发布页](https://github.com/z3lx/genshin-unlock/releases/tag/7.2.0) 与 [mod.zip 下载](https://github.com/z3lx/genshin-unlock/releases/download/7.2.0/mod.zip)，SHA256 来自 [GitHub 发布资产](https://github.com/z3lx/genshin-unlock/releases/expanded_assets/7.2.0)：
 
 ```text
-7a46202bb2e7065fc226587499850b14bd901e8d3adb2b1e89afbb15915b3ddc
+188b1b71c500a5e87d2b01e2de2d4efe6da99fd9119a7430a862cbf5ea9b8910
 ```
 
 网络不通时，手动下载上面的 `mod.zip`，然后离线安装；这一步只解压和校验，不运行游戏：
@@ -73,15 +220,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fps-unlock.ps1 -Mode S
 .\fps-unlock.ps1 -Mode Update
 ```
 
-`Install` 安装本文固定的 7.1.0，`Update` 获取最新稳定版；新版如果改变配置接口，包装脚本也可能需要调整。安装保留其他版本目录，成功后才更新 `backend.json`。不要混用不同版本的 EXE 和 DLL。
+`Install` 安装本文固定的 7.2.0，`Update` 获取最新稳定版；新版如果改变配置接口，包装脚本也可能需要调整。安装保留其他版本目录，成功后才更新 `backend.json`。不要混用不同版本的 EXE 和 DLL。
 
 ## 文件
 
 - `fps-unlock.ps1`：入口脚本。
 - `FpsUnlock.Core.ps1`：配置、哈希校验、后端安装与版本检查。
-- `start.cmd`：双击入口。
+- `start.cmd`：解帧启动入口。
+- `external.cmd`、`external/`：独立显示入口、原生代码、着色器、构建脚本和测试。
 - `settings.example.json`：默认配置示例，可按需复制成 `settings.json`。
-- `settings.json`：本地生成的帧数、客户端路径和后台节流设置，不提交到 Git。
+- `settings.json`：本地生成的帧数、客户端路径、后台节流和外部显示设置，不提交到 Git。
 - `backend.json`：当前后端版本与文件哈希。
 - `backend/<版本>/`：解帧后端及生成的配置文件。
 - `cache/`：已校验的原作者发布包。
@@ -97,7 +245,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fps-unlock.ps1 -Mode S
 - **版本不兼容**：运行 `-Mode Update`。如果上游尚未适配当前游戏版本，等待更新。脚本不会绕过版本检查。
 - **文件缺失或校验失败**：用 `-Mode Install` 重新安装固定版本，或用 `-Mode Update` 安装最新稳定版。
 - **下载失败**：使用上面的离线安装。脚本不会关闭 TLS 证书校验，也不会自动关闭安全软件；若安全软件阻止了后端，请自行核实来源。
-- **已检测到游戏进程** 仅代表进程启动，不能据此确认解帧成功。实际 FPS 需要在游戏中验证。加载器完成后退出，脚本窗口无需持续打开。
+- **已检测到游戏进程** 仅代表进程启动，不能据此确认解帧成功。实际 FPS 需要在游戏中验证。仅解帧时加载器完成后即可关闭脚本窗口。启用外部显示时请保留控制台。
 - 插件会在运行时修改游戏行为，不改写客户端安装文件；这是第三方功能，原作者也提示可能违反游戏条款并存在账号风险，[见原项目说明](https://github.com/z3lx/genshin-unlock#disclaimer)。
 
-本次验证覆盖脚本解析、配置、离线安装、哈希检测与版本检查；未启动实际游戏，尚未验证游戏内解帧效果。
+外部显示自检覆盖快捷键冲突、旧配置、静止画面、已知位移、固定 HUD、切场、超分、窗口捕获、覆盖层被遮挡后的恢复、焦点保持和覆盖层输出。原神内的画质、输入延迟和实际显示帧率仍需实机验证。

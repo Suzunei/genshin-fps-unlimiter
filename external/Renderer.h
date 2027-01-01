@@ -1,0 +1,160 @@
+#pragma once
+#include "NvFlow.h"
+#include "dx11/SharedFrames.h"
+#include "SharedColor.h"
+#include "GeometryMidpoint.h"
+
+enum class MotionPath { Geometry, Nvofa, Hlsl };
+
+enum class MotionBackend { Auto, Nvofa2x2, Hlsl };
+
+struct Pipeline {
+    Gpu& gpu;
+    Size input, output, blocks, area;
+    float x, y;
+    bool scale, generate;
+    Texture current, previous, flow, reverse, middle, enlarged;
+    std::unique_ptr<NvFlow> nv;
+    Texture geometry, oldGeometry;
+    com_ptr<ID3D11PixelShader> sharedColor, geometryMidpoint;
+    dx11capture::ipc::Notice latest{};
+    bool geometryPair = false;
+
+    Pipeline(Gpu& g, Size in, Size out, bool useFsr, bool useFg, MotionBackend backend = MotionBackend::Auto)
+        : gpu(g), input(in), output(out),
+        blocks{(in.w + 7) / 8, (in.h + 7) / 8}, generate(useFg) {
+        double ratio = std::min(double(out.w) / in.w, double(out.h) / in.h);
+        area = {UINT(std::lround(in.w * ratio)), UINT(std::lround(in.h * ratio))};
+        x = float((out.w - area.w) / 2);
+        y = float((out.h - area.h) / 2);
+        scale = useFsr && ratio > 1.0;
+        if (scale) enlarged = gpu.make(area);
+        current = gpu.make(input, bgra, generate);
+        if (generate) {
+            previous = gpu.make(input, bgra, true);
+            middle = gpu.make(input);
+            if (backend != MotionBackend::Hlsl) {
+                try {
+                    nv = std::make_unique<NvFlow>();
+                    nv->open(gpu, input, backend == MotionBackend::Nvofa2x2);
+                    flow = gpu.make(nv->field, DXGI_FORMAT_R16G16B16A16_FLOAT);
+                    reverse = gpu.make(nv->field, DXGI_FORMAT_R16G16B16A16_FLOAT);
+                    printf("Motion: NVOFA %ux%u, bidirectional + occlusion filtering\n", nv->grid, nv->grid);
+                } catch (const winrt::hresult_error& e) {
+                    printf("NVOFA texture/shader error 0x%08x, falling back.\n", unsigned(e.code().value));
+                    nv.reset();
+                } catch (const std::exception& e) {
+                    printf("NVOFA unavailable (%s), falling back.\n", e.what());
+                    nv.reset();
+                }
+            }
+            if (!nv) useHlsl(false);
+        }
+        setParams();
+    }
+
+    void setParams(float phase = .5f) {
+        Gpu::Params p{float(input.w), float(input.h), float(area.w), float(area.h), x, y,
+            nv ? float(nv->field.w * nv->grid) : 1.f, nv ? float(nv->field.h * nv->grid) : 1.f};
+        p.phase = phase;
+        gpu.ctx->UpdateSubresource(gpu.params.get(), 0, nullptr, &p, 0, 0);
+    }
+
+    void useHlsl(bool preservePair) {
+        nv.reset();
+        reverse = {};
+        flow = gpu.make(blocks, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        if (preservePair) {
+            gpu.ctx->GenerateMips(previous.srv.get());
+            gpu.ctx->GenerateMips(current.srv.get());
+        }
+        puts("Motion: HLSL 8x8 block matching");
+    }
+
+    void resetShared() {
+        latest = {};
+        geometryPair = false;
+    }
+
+    void pushShared(const dx11capture::ipc::Notice& n, const Texture& atlas) {
+        if (!sharedColor)
+            check_hresult(gpu.device->CreatePixelShader(g_SharedColor, sizeof(g_SharedColor), nullptr, sharedColor.put()));
+        if (n.geometry) {
+            if (!geometryMidpoint)
+                check_hresult(gpu.device->CreatePixelShader(g_GeometryMidpoint, sizeof(g_GeometryMidpoint),
+                                                            nullptr, geometryMidpoint.put()));
+            if (!geometry.tex) geometry = gpu.make(input, dx11capture::ipc::format);
+            if (!oldGeometry.tex) oldGeometry = gpu.make(input, dx11capture::ipc::format);
+        }
+        geometryPair = n.geometry && latest.geometry && n.stream == latest.stream &&
+                       n.id > latest.id && n.id - latest.id == 1 &&
+                       n.stamp > latest.stamp && n.stamp - latest.stamp <= 800000;
+        latest = n;
+        std::swap(previous, current);
+        gpu.draw(sharedColor, current.rtv.get(), input, atlas);
+        if (!nv) gpu.ctx->GenerateMips(current.srv.get());
+        if (n.geometry) {
+            std::swap(oldGeometry, geometry);
+            D3D11_BOX bottom{0, input.h, 0, input.w, input.h*2, 1};
+            gpu.ctx->CopySubresourceRegion(geometry.tex.get(), 0, 0, 0, 0, atlas.tex.get(), 0, &bottom);
+        }
+    }
+
+    void push(ID3D11Texture2D* capture, D3D11_BOX crop) {
+        resetShared();
+        if (generate) std::swap(previous, current);
+        gpu.ctx->CopySubresourceRegion(current.tex.get(), 0, 0, 0, 0, capture, 0, &crop);
+        if (generate && !nv) gpu.ctx->GenerateMips(current.srv.get());
+    }
+
+    // Prepare motion once per source pair. All phases read these same two
+    // originals and fields. A synthetic image never becomes a source.
+    MotionPath prepareMotion() {
+        if (geometryPair) return MotionPath::Geometry;
+        if (nv) {
+            try {
+                nv->execute(gpu, input, previous, current);
+                gpu.draw(nv->decode, flow.rtv.get(), nv->field, nv->forward, nv->costA);
+                gpu.draw(nv->decode, reverse.rtv.get(), nv->field, nv->backward, nv->costB);
+                return MotionPath::Nvofa;
+            } catch (const std::exception& e) {
+                printf("NVOFA error (%s), falling back for this capture session.\n", e.what());
+                useHlsl(true);
+                setParams();
+            }
+        }
+        gpu.draw(gpu.findMotion, flow.rtv.get(), blocks, current, previous);
+        return MotionPath::Hlsl;
+    }
+
+    void synthesize(MotionPath path, float phase) {
+        setParams(phase);
+        switch (path) {
+        case MotionPath::Geometry:
+            gpu.draw(geometryMidpoint, middle.rtv.get(), input, current, previous, geometry, oldGeometry);
+            break;
+        case MotionPath::Nvofa:
+            gpu.draw(nv->interpolate, middle.rtv.get(), input, current, previous, flow, reverse);
+            break;
+        case MotionPath::Hlsl:
+            gpu.draw(gpu.midpoint, middle.rtv.get(), input, current, previous, flow);
+            break;
+        }
+    }
+
+    MotionPath interpolate() {
+        auto path = prepareMotion();
+        synthesize(path, .5f);
+        return path;
+    }
+
+    void render(ID3D11RenderTargetView* target, bool synthetic) {
+        const auto& frame = synthetic ? middle : current;
+        if (area != output) {
+            const float black[4]{0,0,0,1};
+            gpu.ctx->ClearRenderTargetView(target, black);
+        }
+        if (scale) gpu.draw(gpu.upscale, enlarged.rtv.get(), area, frame);
+        gpu.draw(scale ? gpu.sharpen : gpu.copy, target, area, scale ? enlarged : frame, {}, {}, {}, x, y);
+    }
+};
