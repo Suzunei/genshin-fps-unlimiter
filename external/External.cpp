@@ -2,6 +2,7 @@
 #include "Window.h"
 #include "Pacing.h"
 #include "WindowTest.h"
+#include "Compare.h"
 #include "FrameReceiver.h"
 #include "IpcTest.h"
 #include <chrono>
@@ -81,19 +82,27 @@ static void testPacing(Gpu& gpu) {
     // keyboard events to the desktop or registering any global keys.
     bool enabled = true;
     unsigned selected = 4;
+    Sampling quality = Sampling::Native;
     auto send = [&](UINT id) {
         check_bool(PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, id, 0));
-        require(messages(enabled, &selected), "Unexpected quit");
+        require(messages(enabled, &selected, &quality), "Unexpected quit");
     };
     require(messages(enabled,&selected), "Could not create local queue");
+    send(4);
+    require(quality==Sampling::QHD && selected==4, "2K changed 4x");
     send(3);
-    require(selected==2 && enabled, "4x to 2x failed");
+    require(quality==Sampling::QHD && selected==2 && enabled, "4x to 2x changed quality");
+    send(4);
+    require(quality==Sampling::UHD && selected==2, "4K changed 2x");
     send(1);
     clock = {};
     send(1);
     require(selected==2 && enabled, "Pause reset the multiplier");
     send(3);
     require(selected==4 && enabled, "2x to 4x failed");
+    require(quality==Sampling::UHD, "Pause or rate reset sampling");
+    send(4);
+    require(quality==Sampling::Native && selected==4, "Native selection changed 4x");
     selected=1;
     send(3);
     require(selected==1, "Scale-only mode should not enable generation");
@@ -132,7 +141,7 @@ struct TimerResolution {
     ~TimerResolution() { timeEndPeriod(1); }
 };
 
-static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend backend, unsigned rate) {
+static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend backend, unsigned rate, bool benchmark) {
     // Avoid stacking two overlays on the same game when a shortcut is started twice.
     auto name = L"Local\\GenshinExternalDisplay-" + std::to_wstring(game.pid);
     winrt::handle instance{CreateMutexW(nullptr, FALSE, name.c_str())};
@@ -142,13 +151,16 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
         return 0;
     }
     DisplayHotkeys hotkeys(generate);
+    Sampling quality = Sampling::Native;
+    SamplingComparison comparison;
+    comparison.active = benchmark;
     if (!generate) rate = 1;
     else printf("Manual multiplier: %ux\n",rate);
     bool enabled = true;
     auto deadline = Clock::now() + 60s;
     while (!game.find()) {
         if (Clock::now() > deadline) throw std::runtime_error("No game window found within 60 s.");
-        if (!messages(enabled, &rate)) return 0;
+        if (!messages(enabled, &rate, &quality)) return 0;
         Sleep(100);
     }
 
@@ -167,7 +179,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
     FrameReceiver receiver(game.pid);
     GUID stream{};
     bool paused = false;
-    while (messages(enabled, &rate) && game.alive()) {
+    while (messages(enabled, &rate, &quality) && game.alive()) {
         auto now = Clock::now();
         RECT client = screenClient(game.hwnd);
         Size input = extent(client);
@@ -192,6 +204,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
                 stream = {};
                 if (pipe) pipe->resetShared();
                 timing = {};
+                comparison.restart();
                 paused = true;
                 puts("Waiting for active game window.");
             }
@@ -200,6 +213,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
         }
         paused = false;
         if (!pipe || input != pipe->input || !EqualRect(&bounds, &lastBounds)) {
+            comparison.restart();
             display.reset();
             pipe.reset();
             display = std::make_unique<Display>(gpu, bounds, game.hwnd);
@@ -217,6 +231,20 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
                 input.w, input.h, pipe->area.w, pipe->area.h, monitor.hz, pipe->scale ? "on" : "1:1",
                 generate ? (rate == 4 ? "manual 4x" : "manual 2x") : "off");
         }
+        if (quality != pipe->sampling) {
+            try {
+                pipe->setSampling(quality);
+            } catch (const winrt::hresult_error& e) {
+                printf("Cannot allocate %s textures (0x%08x), keeping %s.\n",
+                       samplingName(quality), unsigned(e.code().value), samplingName(pipe->sampling));
+                quality = pipe->sampling;
+                comparison.active = false;
+            }
+            printf("Sampling: %s | raster %ux%u -> viewport %ux%u | %ux\n",
+                   samplingName(quality),pipe->raster.w,pipe->raster.h,pipe->area.w,pipe->area.h,rate);
+            // A static WGC image may have no more distinct frames to present.
+            if (display->visible) display->present(*pipe, false, 1, rate);
+        }
         // A still menu can have zero new source frames. Track its cursor
         // independently of WGC arrival, duplicate rejection and frame pacing.
         if (display->pointer) {
@@ -231,6 +259,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
             if (stream != shared->stream) {
                 timing = {};
                 display->hud.reset();
+                comparison.restart();
                 stream = shared->stream;
                 capture.reset();
                 stats = Clock::now();
@@ -255,6 +284,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
                 pipe->resetShared();
                 timing = {};
                 display->hud.reset();
+                comparison.restart();
                 capture = std::make_unique<Capture>(gpu, game.hwnd);
                 stats = lastFrame = Clock::now();
                 frames = generated = geometric = optical = repeats = fours = twos = 0;
@@ -329,6 +359,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
         }
         display->present(*pipe, false, sync, rate);
         ++frames;
+        if (comparison.active) comparison.sample(*display, *pipe, rate, quality);
         double elapsed = std::chrono::duration<double>(Clock::now() - stats).count();
         if (elapsed >= 5) {
             printf("Source %.1f/s + generated %.1f/s = submitted %.1f/s\n",
@@ -365,6 +396,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && (!strcmp(argv[1], "--test") || !strcmp(argv[1], "--test-nvofa"))) {
             testPacing(gpu);
             testFrameHud(gpu);
+            testSampling(gpu);
             testHotkeys();
             bool strict = !strcmp(argv[1], "--test-nvofa");
             testPipeline(gpu, MotionBackend::Hlsl);
@@ -374,9 +406,11 @@ int main(int argc, char** argv) {
         }
         if (!cap::GraphicsCaptureSession::IsSupported()) throw std::runtime_error("WGC unsupported.");
         if (argc == 2 && !strcmp(argv[1], "--test-window")) { testWindow(gpu); return 0; }
-        if (argc < 3 || argc > 5) throw std::runtime_error("Expected PID mode [Auto|NVOFA2x2|HLSL] [2|4].");
+        const bool benchmark = argc == 6 && !strcmp(argv[5], "--compare");
+        if (argc < 3 || (argc > 5 && !benchmark))
+            throw std::runtime_error("Expected PID mode [Auto|NVOFA2x2|HLSL] [2|4] [--compare].");
         unsigned rate = 4;
-        if (argc == 5) {
+        if (argc >= 5) {
             if (!strcmp(argv[4], "2")) rate = 2;
             else if (strcmp(argv[4], "4")) throw std::runtime_error("Frame multiplier must be 2 or 4.");
         }
@@ -391,7 +425,8 @@ int main(int argc, char** argv) {
         bool scale = both || !_stricmp(argv[2], "Scale");
         bool generate = both || !_stricmp(argv[2], "FrameGen");
         if (!pid || !(scale || generate)) throw std::runtime_error("Invalid game PID or mode.");
-        return run(gpu, Game{pid}, scale, generate, backend, rate);
+        if (benchmark && (!both || rate != 4)) throw std::runtime_error("Comparison requires Both and 4x.");
+        return run(gpu, Game{pid}, scale, generate, backend, rate, benchmark);
     } catch (const winrt::hresult_error& e) {
         fprintf(stderr, "External display HRESULT 0x%08x: %s\n",
                 unsigned(e.code().value), winrt::to_string(e.message()).c_str());

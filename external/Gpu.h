@@ -13,6 +13,7 @@
 #include "FindMotion.h"
 #include "Midpoint.h"
 #include "Upscale.h"
+#include "ResolveArea.h"
 #include "Sharpen.h"
 
 using winrt::check_hresult;
@@ -33,13 +34,13 @@ struct Gpu {
     com_ptr<ID3D11DeviceContext> ctx;
     com_ptr<IDXGIDevice1> dxgi;
     com_ptr<ID3D11VertexShader> triangle;
-    com_ptr<ID3D11PixelShader> copy, findMotion, midpoint, upscale, sharpen;
+    com_ptr<ID3D11PixelShader> copy, findMotion, midpoint, upscale, resolveArea, sharpen;
     com_ptr<ID3D11SamplerState> sampler;
     com_ptr<ID3D11Buffer> params;
 
     struct Params {
         float inW, inH, outW, outH, x, y, flowW, flowH;
-        float phase = .5f, pad[3]{};
+        float phase = .5f, workW{}, workH{}, pad{};
     };
     static_assert(sizeof(Params) == 48);
 
@@ -66,6 +67,7 @@ struct Gpu {
         pixel(g_FindMotion, findMotion);
         pixel(g_Midpoint, midpoint);
         pixel(g_Upscale, upscale);
+        pixel(g_ResolveArea, resolveArea);
         pixel(g_Sharpen, sharpen);
         D3D11_SAMPLER_DESC sd{};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;

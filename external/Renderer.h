@@ -1,5 +1,6 @@
 #pragma once
 #include "NvFlow.h"
+#include "Sampling.h"
 #include "dx11/SharedFrames.h"
 #include "SharedColor.h"
 #include "GeometryMidpoint.h"
@@ -10,7 +11,10 @@ enum class MotionBackend { Auto, Nvofa2x2, Hlsl };
 
 struct Pipeline {
     Gpu& gpu;
-    Size input, output, blocks, area;
+    Size input, output, blocks, area, raster;
+    Sampling sampling = Sampling::Native;
+    bool nativeScale = false;
+    Texture resolved;
     float x, y;
     bool scale, generate;
     Texture current, previous, flow, reverse, middle, enlarged;
@@ -27,7 +31,8 @@ struct Pipeline {
         area = {UINT(std::lround(in.w * ratio)), UINT(std::lround(in.h * ratio))};
         x = float((out.w - area.w) / 2);
         y = float((out.h - area.h) / 2);
-        scale = useFsr && ratio > 1.0;
+        raster = area;
+        nativeScale = scale = useFsr && ratio > 1.0;
         if (scale) enlarged = gpu.make(area);
         current = gpu.make(input, bgra, generate);
         if (generate) {
@@ -53,10 +58,43 @@ struct Pipeline {
         setParams();
     }
 
+    static Size workingSize(Size source, Size viewport, Sampling mode) {
+        if (mode == Sampling::Native) return viewport;
+        Size target = mode == Sampling::QHD ? Size{2560,1440} : Size{3840,2160};
+        // Treat 1366x768 and similar one-pixel rounding as 16:9. The final
+        // viewport and its bars always match the original game aspect.
+        if (std::abs(double(source.w)*9 - double(source.h)*16) > 16) {
+            double ratio = std::min(double(target.w)/source.w, double(target.h)/source.h);
+            target = {UINT(std::lround(source.w*ratio)), UINT(std::lround(source.h*ratio))};
+        }
+        if (target.w <= viewport.w || target.h <= viewport.h) return viewport;
+        return target;
+    }
+
+    void setSampling(Sampling mode) {
+        if (sampling == mode) return;
+        const auto size = workingSize(input, area, mode);
+        const bool extra = size != area;
+        // Allocate before switching. Keep the swap chain, frame history and
+        // motion estimator alive, even if a larger texture cannot be allocated.
+        if (size != raster) {
+            auto image = nativeScale || extra ? gpu.make(size) : Texture{};
+            auto reduced = extra ? (resolved.tex ? resolved : gpu.make(area)) : Texture{};
+            enlarged = std::move(image);
+            resolved = std::move(reduced);
+        }
+        raster = size;
+        sampling = mode;
+        scale = nativeScale || extra;
+        setParams();
+    }
+
     void setParams(float phase = .5f) {
         Gpu::Params p{float(input.w), float(input.h), float(area.w), float(area.h), x, y,
             nv ? float(nv->field.w * nv->grid) : 1.f, nv ? float(nv->field.h * nv->grid) : 1.f};
         p.phase = phase;
+        p.workW = float(raster.w);
+        p.workH = float(raster.h);
         gpu.ctx->UpdateSubresource(gpu.params.get(), 0, nullptr, &p, 0, 0);
     }
 
@@ -154,7 +192,13 @@ struct Pipeline {
             const float black[4]{0,0,0,1};
             gpu.ctx->ClearRenderTargetView(target, black);
         }
-        if (scale) gpu.draw(gpu.upscale, enlarged.rtv.get(), area, frame);
-        gpu.draw(scale ? gpu.sharpen : gpu.copy, target, area, scale ? enlarged : frame, {}, {}, {}, x, y);
+        if (!scale) {
+            gpu.draw(gpu.copy, target, area, frame, {}, {}, {}, x, y);
+            return;
+        }
+        gpu.draw(gpu.upscale, enlarged.rtv.get(), raster, frame);
+        if (resolved.tex) gpu.draw(gpu.resolveArea, resolved.rtv.get(), area, enlarged);
+        // Sharpen once at final pixel size, before the statistics and cursor.
+        gpu.draw(gpu.sharpen, target, area, resolved.tex ? resolved : enlarged, {}, {}, {}, x, y);
     }
 };

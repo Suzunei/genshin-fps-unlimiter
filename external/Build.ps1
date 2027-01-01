@@ -75,7 +75,7 @@ if ($LabHost -or $LiveNative) {
     $program = 'ExternalDisplay.exe'
 }
 if (!$Hook -and !$TestLayer -and !$RuntimeTest -and !$LabHost -and !$LiveNative) {
-    $shaders = 'Triangle', 'Copy', 'FindMotion', 'Midpoint', 'CheckFrame', 'HudCopy', 'FlowLuma', 'DecodeFlow', 'OpticalMidpoint', 'SharedColor', 'GeometryMidpoint', 'PackVS', 'PackFrame', 'Upscale', 'Sharpen'
+    $shaders = 'Triangle', 'Copy', 'FindMotion', 'Midpoint', 'CheckFrame', 'HudCopy', 'FlowLuma', 'DecodeFlow', 'OpticalMidpoint', 'SharedColor', 'GeometryMidpoint', 'PackVS', 'PackFrame', 'Upscale', 'ResolveArea', 'Sharpen'
 }
 $kits = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
 $sdk = Get-ChildItem -LiteralPath (Join-Path $kits 'Include') -Directory |

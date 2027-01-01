@@ -38,6 +38,9 @@ inline void testFrameHud(Gpu& gpu) {
     auto image = paint({600,2398,4,true});
     auto other = paint({600,1196,2,true});
     auto raw = paint({600,2398,4,false});
+    auto qhd = paint({600,2398,4,true,Sampling::QHD});
+    auto uhd = paint({600,2398,4,true,Sampling::UHD});
+    require(qhd!=uhd && image!=qhd && image!=uhd, "HUD sampling labels missing");
     unsigned labels = 0, digits = 0, rates = 0;
     for (unsigned y=0;y<92;y++) for (unsigned x=0;x<320;x++) {
         unsigned i = y*320+x;
@@ -57,6 +60,68 @@ inline void testFrameHud(Gpu& gpu) {
     puts("PASS: HUD 60 in / 228 displayed / 240 sent, fallback label, 2x recovery, bounds and reset.");
 }
 
+inline void testSampling(Gpu& gpu) {
+    const Size in{1366,768}, out{1920,1080};
+    Pipeline p(gpu,in,out,true,true,MotionBackend::Hlsl);
+    require(p.area==Size{1920,1079}, "Wrong native viewport");
+    require(Pipeline::workingSize({1600,1200},{1440,1080},Sampling::UHD)==Size{2880,2160},
+            "4:3 aspect changed");
+    require(Pipeline::workingSize(out,{3840,2160},Sampling::QHD)==Size{3840,2160},
+            "Sampling lowered the native resolution");
+    auto target = gpu.make(out);
+    auto frame = gpu.make(in);
+    std::vector<UINT> data(in.w*in.h,0xff3060b0u);
+    for (UINT y=0;y<in.h;++y) for (UINT x=in.w/2;x<in.w;++x)
+        data[y*in.w+x]=((x+y)%3)==0 ? 0xffeeeeeeu : 0xff131313u;
+    gpu.ctx->UpdateSubresource(frame.tex.get(),0,nullptr,data.data(),in.w*4,0);
+    for (int i=0;i<2;++i) p.push(frame.tex.get(),{0,0,0,in.w,in.h,1});
+    const auto prior=p.previous.tex.get(), current=p.current.tex.get();
+    const auto path=p.prepareMotion();
+    p.render(target.rtv.get(),false);
+    const auto native=readback(gpu,target.tex.get());
+    auto last=native;
+    for (auto q : {Sampling::QHD,Sampling::UHD,Sampling::Native}) {
+        p.setSampling(q);
+        Size size=q==Sampling::Native ? p.area : q==Sampling::QHD ? Size{2560,1440} : Size{3840,2160};
+        D3D11_TEXTURE2D_DESC desc{};
+        p.enlarged.tex->GetDesc(&desc);
+        require(p.raster==size && desc.Width==size.w && desc.Height==size.h,"Incorrect EASU allocation");
+        require(prior==p.previous.tex.get() && current==p.current.tex.get(), "Source history lost");
+        p.synthesize(path,.25f);
+        p.render(target.rtv.get(),true);
+        auto image=readback(gpu,target.tex.get());
+        require(image[500*1920+400]==0xff3060b0 && image.back()==0xff000000,"Flat color or bars changed");
+        p.render(target.rtv.get(),false);
+        image=readback(gpu,target.tex.get());
+        require(image!=last,"Sampling did not change the high-frequency image");
+        require((q==Sampling::Native)==(image==native),"Native round-trip mismatch");
+        last=std::move(image);
+    }
+    Pipeline full(gpu,out,out,true,false);
+    auto src = gpu.make(out);
+    std::vector<UINT> stripes(out.w*out.h,0xff202020u);
+    for (size_t i=0;i<stripes.size();i+=2) stripes[i]=0xffefefefu;
+    gpu.ctx->UpdateSubresource(src.tex.get(),0,nullptr,stripes.data(),out.w*4,0);
+    full.push(src.tex.get(),{0,0,0,out.w,out.h,1});
+    for (auto mode : {Sampling::QHD, Sampling::UHD, Sampling::Native}) {
+        full.setSampling(mode);
+        full.render(target.rtv.get(),false);
+        auto result=readback(gpu,target.tex.get());
+        require((mode==Sampling::Native)==(stripes==result),"1080p sampling or 1:1 restore failed");
+        if (mode==Sampling::UHD) {
+            auto upscaledPixels=readback(gpu,full.enlarged.tex.get());
+            auto resolvedPixels=readback(gpu,full.resolved.tex.get());
+            for (size_t i=0;i<resolvedPixels.size();i+=137) {
+                size_t j = (i/out.w)*4*out.w + 2*(i%out.w);
+                int sum = int((upscaledPixels[j]&255)+(upscaledPixels[j+1]&255)+(upscaledPixels[j+3840]&255)+(upscaledPixels[j+3841]&255));
+                require(std::abs(4*int(resolvedPixels[i]&255)-sum)<=4,"Incorrect 2:1 area average");
+            }
+        }
+    }
+    puts("PASS: 1080p 1:1, independent scale-only, verified 4K 2x2 resolve.");
+    puts("PASS: Native -> 2560x1440 -> 3840x2160 -> Native, actual textures, bars, motion history and pixels.");
+}
+
 // Exercise real composition without changing the desktop pointer, focus or input.
 inline void testMenuPointer(Gpu& gpu, Display& display, Pipeline& pipe, Capture& output) {
     const RECT src{-1200,100,-559,461}, fitted{0,90,1281,811};
@@ -70,7 +135,24 @@ inline void testMenuPointer(Gpu& gpu, Display& display, Pipeline& pipe, Capture&
     POINT center = menuPosition({960,540},{277,156,1643,924},{0,0,1920,1079});
     require(center.x==960 && center.y==540, "1366x768 menu center shifted");
 
-    auto arrow = static_cast<HCURSOR>(LoadImageW(nullptr, IDC_ARROW, IMAGE_CURSOR, 32, 32, LR_SHARED));
+    // A desktop theme or remote client can replace IDC_ARROW with a blank
+    // cursor. Use a deterministic, local cursor. Never set the system cursor.
+    struct TestArrow {
+        HCURSOR handle{};
+        TestArrow() {
+            BYTE mask[128], color[128]{};
+            std::fill_n(mask,128,BYTE{0xff});
+            for (int y=0;y<24;++y) for (int x=0;x<=y/2;++x) {
+                int i = 4*y + x/8;
+                BYTE bit = BYTE(0x80 >> (x%8));
+                mask[i] &= BYTE(~bit);
+                if (x>0 && x<y/2 && y<23) color[i] |= bit;
+            }
+            handle=CreateCursor(nullptr,0,0,32,32,mask,color);
+        }
+        ~TestArrow() { if (handle) DestroyCursor(handle); }
+    } testArrow;
+    auto arrow = testArrow.handle;
     require(arrow != nullptr, "No arrow cursor");
     auto before = display.hud.counters.submitted;
     PointerLayer layer(gpu, display.composition.get(), display.visual.get());

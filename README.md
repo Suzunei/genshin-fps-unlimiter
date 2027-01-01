@@ -6,7 +6,7 @@
 
 1. 完整解压到可写目录，保留所有子目录。无需安装 Visual Studio 或 ReShade。
 2. 用官方启动器进入游戏，选择小于桌面分辨率的窗口模式。
-3. 双击 **`external.cmd`**，保留控制台并切回游戏。默认开启 FSR 1 和 4× 插帧。按 **Ctrl+Alt+F7** 手动切换 4× 和 2×。
+3. 双击 **`external.cmd`**，保留控制台并切回游戏。默认开启 FSR 1 和 4× 插帧。按 **Ctrl+Alt+F5** 循环切换原生、2K、4K，按 **Ctrl+Alt+F7** 手动切换 4× 和 2×。
 
 只用超分插帧时，无需运行 `start.cmd`。它是可选的[解帧启动器](#解帧启动器的使用方法)，需要关闭游戏并使用与客户端版本匹配的第三方后端。请先阅读[故障排查与边界](#故障排查与边界)。
 
@@ -22,13 +22,13 @@ Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上�
 
 1. 在原神中选择**窗口模式**，把窗口设得比桌面小。1080p 屏幕建议先试 1600×900 或 1280×720，游戏内设为 60 FPS，尽量保持稳定。只调低游戏内渲染精度不会缩小捕获窗口。
 2. 双击 `external.cmd`，保留控制台，切回原神并进入场景。默认同时启用空间超分与插帧。在游戏内唤出鼠标或打开菜单时，超分和插帧继续运行，倍率保持不变。切换应用或最小化游戏时自动暂停。游戏回到前台时覆盖层会恢复显示。显示期间每隔约 50 毫秒检查一次窗口顺序，发现原窗口挡住画面时自动将覆盖层移回上方，输入焦点仍留给游戏。
-3. 以控制台显示的实际快捷键为准。插帧时按 **Ctrl+Alt+F7** 在 4× 和 2× 之间切换，被占用时改用 **Ctrl+Alt+F6**。**Ctrl+Alt+F8** 暂停或恢复，被占用时改用 **Ctrl+Alt+F9**。**Ctrl+Alt+End** 退出外部显示，被占用时改用 **Ctrl+Alt+F10**。快捷键全部不可用时，程序仍会正常启动，可切到其他窗口暂时隐藏，关闭控制台即可退出。游戏窗口关闭后程序也会退出。每 5 秒控制台打印一次源帧、生成帧和提交帧的速率。提交帧率不代表实际显示帧率或游戏逻辑帧率。开启插帧后，控制台还会列出这一段时间内跳过的重复帧数（WGC repeats）和最近一次提交的刷新周期数（sync）。
+3. 以控制台显示的实际快捷键为准。**Ctrl+Alt+F5** 切换超采样，被占用时改用 **Ctrl+Alt+F3**。插帧时按 **Ctrl+Alt+F7** 在 4× 和 2× 之间切换，被占用时改用 **Ctrl+Alt+F6**。**Ctrl+Alt+F8** 暂停或恢复，被占用时改用 **Ctrl+Alt+F9**。**Ctrl+Alt+End** 退出外部显示，被占用时改用 **Ctrl+Alt+F10**。快捷键全部不可用时，程序仍会正常启动，可切到其他窗口暂时隐藏，关闭控制台即可退出。游戏窗口关闭后程序也会退出。每 5 秒控制台打印一次源帧、生成帧和提交帧的速率。提交帧率不代表实际显示帧率或游戏逻辑帧率。开启插帧后，控制台还会列出这一段时间内跳过的重复帧数（WGC repeats）和最近一次提交的刷新周期数（sync）。
 
 | 参数 | 效果 |
 | --- | --- |
 | `-ExternalDisplay Both` | 放大到当前显示器并插帧，独立入口默认值 |
 | `-ExternalDisplay Scale` | 只用 FSR 1 等比例放大和锐化 |
-| `-ExternalDisplay FrameGen` | 只插帧，保持原游戏窗口大小和位置 |
+| `-ExternalDisplay FrameGen` | 默认只插帧，保持原游戏窗口大小和位置 |
 | `-ExternalDisplay Off` | 关闭随解帧启动的外部显示，原启动器默认值 |
 | `-FrameMultiplier 2` 或 `-FrameMultiplier 4` | 指定本次启动的插帧倍率，默认 4×，适用于 `Both` 和 `FrameGen` |
 
@@ -78,7 +78,19 @@ Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上�
 
 - **原始 FPS** 统计外部程序每秒接收并用于显示的源帧。窗口插帧模式会先剔除画面相同的重复帧。该值可能与游戏内部的渲染帧率存在差异。
 - **显示 FPS** 使用外部交换链的 DXGI 显示计数，包含已显示的原帧和生成帧。当驱动不提供连续有效的统计时，第二列以琥珀色显示 **提交 FPS**，仅代表成功提交的频率。短横线表示还在采样。
-- **倍率** 显示手动选择的 2× 或 4×，仅放大时显示 1×。切换后，下一次绘制面板时就会更新倍率。帧率约每 250 毫秒更新一次，取最近约一秒的平均值。
+- **采样档位和倍率** 显示当前生效的原生、2K 或 4K 档位及手动选择的 2× 或 4×，仅放大时显示 1×。切换后，下一次绘制面板时就会更新倍率。帧率约每 250 毫秒更新一次，取最近约一秒的平均值。
+
+### 手动切换超采样
+
+**Ctrl+Alt+F5** 按原生 → 2K → 4K → 原生循环。每次启动默认原生。超采样与插帧倍率互相独立，切换时保留原始帧历史、光流和光标映射。暂停和恢复后仍使用所选档位。
+
+| 档位 | 16∶9 下的中间分辨率 | 在 1080p 显示器上的处理 |
+| --- | --- | --- |
+| 原生 | 实际输出画面大小 | 保留原有的 FSR 1 放大，输入与输出相同时 1∶1 显示 |
+| 2K | 2560×1440 | FSR 1 放大后按像素覆盖面积降采样，最后锐化 |
+| 4K | 3840×2160 | 同上，降到 1920×1080 时每 2×2 个像素合成一个输出像素 |
+
+即使游戏输入已经是 1080p，也可以切到 2K 或 4K。上述尺寸只用于外部程序的中间纹理，不改变游戏内部渲染尺寸或屏幕分辨率。非宽屏画面按比例适配。若目标不大于实际输出画面，会保持原生输出。更高档位会增加 GPU 工作量，细线可能更平滑，小字也可能变软。
 
 ### 手动切换插帧倍率
 
@@ -105,7 +117,7 @@ Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上�
 ### 画面和性能限制
 
 - [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) 捕获最终画面。Direct3D 11 在 GPU 上处理，DirectComposition 用不抢焦点、鼠标穿透的覆盖层显示。支持 Windows 10 2004 及以上、Windows 11、x64、D3D11 功能级别 11.0，建议使用 SDR。系统可能显示捕获边框。
-- 空间超分使用 [AMD FSR 1 的 EASU 和 RCAS](https://github.com/GPUOpen-Effects/FidelityFX-FSR/tree/a21ffb8f6c13233ba336352bdff293894c706575)。仅在窗口宽高均小于屏幕时放大，宽高比不同时保留黑边。原生分辨率下保持 1:1。
+- 空间超分使用 [AMD FSR 1 的 EASU 和 RCAS](https://github.com/GPUOpen-Effects/FidelityFX-FSR/tree/a21ffb8f6c13233ba336352bdff293894c706575)。仅在窗口宽高均小于屏幕时将窗口画面放大到桌面，宽高比不同时保留黑边。可单独选择超采样。
 - 窗口捕获模式从最终画面估算运动，无法取得引擎深度或几何运动矢量，和原生 FSR 3 帧生成有区别。界面文字、快速转身、遮挡和粒子附近可能有重影，等待下一帧也会增加延迟。可换成 `Scale`。
 - 60 FPS 游戏在 120 Hz 或 165 Hz 显示器上建议选 2×，在 240 Hz 显示器上可尝试 4×。刷新率或性能不足时，实际显示帧率可能低于目标，输入延迟也可能增加。此时可手动切换到 2×。生成帧只改变显示效果，游戏逻辑和输入采样率保持原样。
 - 没有画面时先确认原神在前台、已进入场景且系统允许窗口捕获。游戏自己绘制的光标已经包含在捕获画面中。若遇到光标错位，可用暂停快捷键临时操作原窗口。捕获失败时返回普通游戏窗口。
@@ -141,12 +153,26 @@ Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上�
 
 `external\fsr1\` 包含上面链接所指 AMD 版本的两个原始头文件和 [MIT 许可](external/fsr1/license.txt)。[NVIDIA 光流 SDK 5.0 的两个接口头文件](https://github.com/jp7677/dxvk-nvapi/tree/c20e78d11e72e101786868ae134fd8e5dd889299/inc/nvofapi) 放在 `external\nvof\` 中，各自保留 NVIDIA 的 MIT 许可。着色器编译进 EXE，运行时无需联网。
 
+### 本机三档实测
+
+可选的 `--compare` 只在明确指定时启用。以下命令对前台游戏窗口做两轮正反顺序测试，每段预热后记录约 6 秒，固定 4× 插帧。先退出已有外部显示。开始后切回游戏，保持镜头、菜单和分辨率不变。完成后回到原生档，快捷键仍可使用。
+
+```powershell
+$exe = (Resolve-Path .\work\external\ExternalDisplay.exe).Path
+$game = Get-Process -Name YuanShen,GenshinImpact -ErrorAction SilentlyContinue
+$dir = New-Item -ItemType Directory -Path (Join-Path .\work ([guid]::NewGuid().ToString('N')))
+Push-Location $dir.FullName
+try { & $exe $game.Id Both Auto 4 --compare } finally { Pop-Location }
+```
+
+当前测试目录会保存同一源帧三种输出的 PNG，可能包含游戏 UID。正常启动不会保存图片。`RENDER` 是离屏画面后处理 GPU 时间，`BENCH` 是实时源帧率、提交帧率、DXGI 显示计数速率及相邻源帧完成时间的间隔。显示计数无效时记为 -1。
+
 ### 构建便携版
 
 在项目根目录中运行以下命令，用 `-BackendArchive` 指定[固定版本的上游原始压缩包](https://github.com/z3lx/genshin-unlock/releases/download/7.2.0/mod.zip)。若 `cache` 下已有校验通过的 `mod-7.2.0.zip`，可以省略这个参数。
 
 ```powershell
-.\Package.ps1 -Version v1.0.0 -BackendArchive 'D:\Downloads\mod.zip'
+.\Package.ps1 -Version v1.1.0 -BackendArchive 'D:\Downloads\mod.zip'
 ```
 
 脚本单独编译外部显示程序，核对上游发布包的 SHA256，并将 Windows x64 ZIP 与校验文件写入 `work\releases`。可用 `-VsRoot` 指定编译工具目录。打包不会覆盖正在运行的显示程序，也不会复制游戏路径、个人配置或测试记录。

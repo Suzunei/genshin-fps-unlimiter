@@ -30,17 +30,21 @@ inline void require(bool condition, const char* description) {
 
 inline void testHotkeys() {
     using Keys = DisplayHotkeys;
-    for (int mask = 0; mask < 64; ++mask) {
+    for (int mask = 0; mask < 256; ++mask) {
         const auto available = [&](HWND, int id, UINT mods, UINT key) {
             require(mods == (MOD_ALT | MOD_CONTROL | MOD_NOREPEAT), "Unexpected hotkey modifiers");
             if (id == 1) return bool(mask & (key == VK_F8 ? 1 : 2));
             if (id == 2) return bool(mask & (key == VK_END ? 4 : 8));
+            if (id == 4) return bool(mask & (key == VK_F5 ? 64 : 128));
             require(id == 3, "Invalid shortcut id");
             return bool(mask & (key == VK_F7 ? 16 : 32));
         };
         auto pause = Keys::select(1, available);
         auto exit = Keys::select(2, available);
         auto rate = Keys::select(3, available);
+        auto quality = Keys::select(4, available);
+        require((quality ? quality->key : 0) == ((mask & 64) ? VK_F5 : (mask & 128) ? VK_F3 : 0u),
+                "Sampling key selection failed");
         require((rate ? rate->key : 0) == ((mask & 16) ? VK_F7 : (mask & 32) ? VK_F6 : 0u),
                 "Multiplier key selection failed");
         require((pause ? pause->key : 0) == ((mask & 1) ? VK_F8 : (mask & 2) ? VK_F9 : 0u),
@@ -48,7 +52,7 @@ inline void testHotkeys() {
         require((exit ? exit->key : 0) == ((mask & 4) ? VK_END : (mask & 8) ? VK_F10 : 0u),
                 "Exit fallback failed");
     }
-    puts("PASS: all 64 shortcut availability combinations.");
+    puts("PASS: all 256 shortcut availability combinations.");
 }
 
 // Known 32 px motion on a linear ramp. The center should be 80 after

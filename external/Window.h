@@ -181,6 +181,7 @@ struct Display {
             queueLimit = limit;
         }
         p.render(back.get(), intermediate);
+        hud.counters.values.sampling = p.raster == p.area ? Sampling::Native : p.sampling;
         hud.draw(p.gpu,back.get());
         HRESULT result = swap->Present(sync, 0);
         check_hresult(result);
@@ -220,7 +221,7 @@ inline RECT screenClient(HWND hwnd) {
     return client;
 }
 
-inline bool messages(bool& enabled, unsigned* multiplier = nullptr) {
+inline bool messages(bool& enabled, unsigned* multiplier = nullptr, Sampling* sampling = nullptr) {
     MSG msg{};
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT || (msg.message == WM_HOTKEY && msg.wParam == 2)) return false;
@@ -230,6 +231,8 @@ inline bool messages(bool& enabled, unsigned* multiplier = nullptr) {
         } else if (msg.message == WM_HOTKEY && msg.wParam == 3 && multiplier && *multiplier != 1) {
             *multiplier = *multiplier == 4 ? 2u : 4u;
             printf("Manual multiplier: %ux\n", *multiplier);
+        } else if (msg.message == WM_HOTKEY && msg.wParam == 4 && sampling) {
+            *sampling = nextSampling(*sampling);
         } else DispatchMessageW(&msg);
     }
     return true;

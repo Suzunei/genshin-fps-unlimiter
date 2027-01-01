@@ -1,5 +1,6 @@
 #pragma once
 #include "Gpu.h"
+#include "Sampling.h"
 #include "HudCopy.h"
 #include <array>
 #include <cstdint>
@@ -10,6 +11,7 @@ struct HudValues {
     int input = -1, output = -1; // tenths of a frame per second
     unsigned rate = 1;
     bool confirmed = false;
+    Sampling sampling = Sampling::Native;
     bool operator==(const HudValues&) const = default;
 };
 
@@ -138,7 +140,9 @@ class FrameHud {
         cell(1,101,L"原始 FPS",v.input,RGB(247,250,255));
         cell(102,207,(v.confirmed || v.output<0) ? L"显示 FPS" : L"提交 FPS",v.output,
              v.confirmed ? RGB(95,238,201) : RGB(255,202,117));
-        text(L"倍率",label,208,width-1,5,26,RGB(196,209,225));
+        const wchar_t* quality = v.sampling == Sampling::Native ? L"原生 · 倍率" :
+                                 v.sampling == Sampling::QHD ? L"2K · 倍率" : L"4K · 倍率";
+        text(quality,label,208,width-1,5,26,RGB(196,209,225));
         wchar_t rate[12]{};
         swprintf_s(rate,L"%u×",v.rate);
         text(rate,number,208,width-1,24,59,v.rate==4 ? RGB(95,238,201) :

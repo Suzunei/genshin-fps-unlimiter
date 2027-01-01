@@ -9,6 +9,7 @@ cbuffer Dimensions : register(b0) {
     float2 origin;
     float2 flowExtent;
     float phase; // fraction of the distance from the previous to the current frame
+    float2 workSize; // EASU raster before the optional area resolve
 };
 
 float4 Triangle(uint id : SV_VertexID) : SV_Position {
@@ -213,10 +214,34 @@ void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
 
 float4 Upscale(float4 pos : SV_Position) : SV_Target {
     uint4 c0,c1,c2,c3;
-    FsrEasuCon(c0,c1,c2,c3, inputSize.x,inputSize.y, inputSize.x,inputSize.y, outputSize.x,outputSize.y);
+    FsrEasuCon(c0,c1,c2,c3, inputSize.x,inputSize.y, inputSize.x,inputSize.y, workSize.x,workSize.y);
     float3 rgb;
     FsrEasuF(rgb, uint2(pos.xy), c0,c1,c2,c3);
     return float4(rgb,1);
+}
+
+// Integrate the overlap with each covered texel. One bilinear sample
+// combines two adjacent weights on each axis. The common 1080p path
+// needs at most four fetches, including fractional 1440p -> 1080p.
+float4 ResolveArea(float4 pos : SV_Position) : SV_Target {
+    float2 span = workSize / outputSize;
+    // Exactly 3840x2160 to 1920x1080 is one hardware-filtered 2x2 box.
+    [branch] if (all(workSize == 2 * outputSize))
+        return float4(src.SampleLevel(linearClamp, pos.xy / outputSize, 0).rgb, 1);
+    float2 lo = floor(pos.xy) * span;
+    float2 hi = lo + span;
+    float2 base = floor(lo);
+    float3 result = 0;
+    [loop] for (float y = base.y; y < hi.y; y += 2) {
+        float wy = max(0, min(hi.y,y+2) - max(lo.y,y));
+        float v = y + .5 + saturate((min(hi.y,y+2) - y - 1) / max(wy,1e-6));
+        [loop] for (float x = base.x; x < hi.x; x += 2) {
+            float wx = max(0, min(hi.x,x+2) - max(lo.x,x));
+            float u = x + .5 + saturate((min(hi.x,x+2) - x - 1) / max(wx,1e-6));
+            result += src.SampleLevel(linearClamp, float2(u,v) / workSize, 0).rgb * (wx * wy);
+        }
+    }
+    return float4(result / (span.x * span.y), 1);
 }
 
 float4 Sharpen(float4 pos : SV_Position) : SV_Target {

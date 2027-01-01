@@ -10,12 +10,14 @@ https://github.com/Suzunei/genshin-fps-unlimiter
 
 常用操作
 
+Ctrl + Alt + F5     切换原生、2K、4K 超采样，若已被占用则使用 F3
 Ctrl + Alt + F7     在 4× 和 2× 之间切换，若已被占用则使用 F6
 Ctrl + Alt + F8     暂停或恢复，若已被占用则使用 F9
 Ctrl + Alt + End    退出外部显示，若已被占用则使用 F10
 
 备用快捷键也需按住 Ctrl + Alt。实际绑定以启动时的控制台提示为准。
-倍率由你选择，性能不足时请手动切到 2×。左上角显示原始 FPS、显示 FPS 和倍率。
+超采样档位和插帧倍率独立。默认原生，2K / 4K 先放大再缩回屏幕尺寸。
+性能不足时可切回原生或手动切到 2×。左上角显示帧率、档位和倍率。
 若驱动没有提供可靠的显示统计，面板会标注“提交 FPS”。插帧不改变游戏逻辑帧率。
 菜单中鼠标暂时限制在游戏画面内。可按暂停快捷键或切换到其他应用释放鼠标。
 仅插帧时，在此目录运行 external.cmd -ExternalDisplay FrameGen -FrameMultiplier 2
