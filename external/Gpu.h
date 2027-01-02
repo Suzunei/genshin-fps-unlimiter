@@ -40,7 +40,7 @@ struct Gpu {
 
     struct Params {
         float inW, inH, outW, outH, x, y, flowW, flowH;
-        float phase = .5f, workW{}, workH{}, pad{};
+        float phase = .5f, workW{}, workH{}, motionScale = 1.f;
     };
     static_assert(sizeof(Params) == 48);
 

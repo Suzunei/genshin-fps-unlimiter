@@ -10,6 +10,7 @@ cbuffer Dimensions : register(b0) {
     float2 flowExtent;
     float phase; // fraction of the distance from the previous to the current frame
     float2 workSize; // EASU raster before the optional area resolve
+    float motionScale; // map high-resolution colors to source-space flow
 };
 
 float4 Triangle(uint id : SV_VertexID) : SV_Position {
@@ -64,7 +65,7 @@ float4 FindMotion(float4 pos : SV_Position) : SV_Target {
 }
 
 float4 Midpoint(float4 pos : SV_Position) : SV_Target {
-    float2 p = pos.xy;
+    float2 p = pos.xy * motionScale;
     // The block matcher estimates velocity on the half-time grid.
     float2 grid = 8.0 * ceil(inputSize / 8.0);
     float4 flow = motion.SampleLevel(linearClamp, p / grid, 0);
@@ -72,8 +73,8 @@ float4 Midpoint(float4 pos : SV_Position) : SV_Target {
         flow = motion.SampleLevel(linearClamp, (p + (.5 - phase) * flow.xy) / grid, 0);
     float3 a = prev.SampleLevel(linearClamp, (p - phase * flow.xy) / inputSize, 0).rgb;
     float3 b = src.SampleLevel(linearClamp, (p + (1 - phase) * flow.xy) / inputSize, 0).rgb;
-    float3 current = src.Load(int3(p,0)).rgb;
-    float3 old = prev.Load(int3(p,0)).rgb;
+    float3 current = src.Load(int3(pos.xy,0)).rgb;
+    float3 old = prev.Load(int3(pos.xy,0)).rgb;
     // Reject disocclusions and bad matches, keep stable UI pixels in place.
     float inconsistency = dot(abs(a - b), float3(.25,.5,.25));
     float change = dot(abs(old - current), float3(.25,.5,.25));
@@ -135,9 +136,9 @@ Candidate estimate(float2 p, float fraction, Texture2D<float4> direct, Texture2D
 }
 
 float4 OpticalMidpoint(float4 pos : SV_Position) : SV_Target {
-    float2 p = pos.xy;
-    float3 current = src.Load(int3(p,0)).rgb;
-    float3 old = prev.Load(int3(p,0)).rgb;
+    float2 p = pos.xy * motionScale;
+    float3 current = src.Load(int3(pos.xy,0)).rgb;
+    float3 old = prev.Load(int3(pos.xy,0)).rgb;
     float change = colorDistance(current,old);
     // Preserve stationary HUD pixels and avoid unnecessary work on flat areas.
     [branch] if (change < .002) return float4(current,1);
@@ -170,9 +171,9 @@ float4 geometryAt(Texture2D<float4> field, float2 p) {
 float deviceDepth(float4 g) { return g.z + g.w / 4096.0; }
 
 float4 GeometryMidpoint(float4 pos : SV_Position) : SV_Target {
-    float2 p = pos.xy;
-    float3 current = src.Load(int3(p,0)).rgb;
-    float3 old = prev.Load(int3(p,0)).rgb;
+    float2 p = pos.xy * motionScale;
+    float3 current = src.Load(int3(pos.xy,0)).rgb;
+    float3 old = prev.Load(int3(pos.xy,0)).rgb;
     float change = colorDistance(current,old);
     [branch] if (change < .002) return float4(current,1);
 

@@ -6,7 +6,11 @@
 
 1. 完整解压到可写目录，保留所有子目录。无需安装 Visual Studio 或 ReShade。
 2. 用官方启动器进入游戏，选择小于桌面分辨率的窗口模式。
-3. 双击 **`external.cmd`**，保留控制台并切回游戏。默认开启 FSR 1 和 4× 插帧。按 **Ctrl+Alt+F5** 循环切换原生、2K、4K，按 **Ctrl+Alt+F7** 手动切换 4× 和 2×。
+3. 想用 **QuickSRNet + RIFE 混合 4×**，双击 **`ai.cmd`**。想用 **FSR 1 + 常规 4×**，双击 **`external.cmd`**。两个入口任选其一，保留控制台并切回游戏。
+
+v1.2.0 的 Windows x64 发布包已包含 TensorRT 运行库和预编译引擎，无需安装 Python、CUDA Toolkit、TensorRT 或 7-Zip。AI 便携版面向支持 CUDA 12 的 NVIDIA Ampere 及更新架构显卡（如 GeForce RTX 30 系及以后），混合插帧还需要硬件光流。请使用近期 NVIDIA 驱动。QuickSR 按游戏窗口客户区尺寸选择引擎，内置 **1280×720、1280×800、1366×768、1440×900、1600×900、1920×1080、2560×1440**。在 1080p 屏幕上推荐先试 1366×768。其他尺寸可以使用 FSR 1，或从源码生成对应引擎。
+
+**Ctrl+Alt+F1** 切换常规与混合插帧，**Ctrl+Alt+F2** 切换超分后端，**Ctrl+Alt+F5** 切换 FSR 1 原生、2K、4K，**Ctrl+Alt+F7** 手动切换 4× 和 2×。首次启用 AI 时需要等待模型加载。左上角同时出现 **QSR 1.5×** 和 **AI 4×** 即为完整混合模式。
 
 只用超分插帧时，无需运行 `start.cmd`。它是可选的[解帧启动器](#解帧启动器的使用方法)，需要关闭游戏并使用与客户端版本匹配的第三方后端。请先阅读[故障排查与边界](#故障排查与边界)。
 
@@ -27,10 +31,11 @@ Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上�
 | 参数 | 效果 |
 | --- | --- |
 | `-ExternalDisplay Both` | 放大到当前显示器并插帧，独立入口默认值 |
-| `-ExternalDisplay Scale` | 只用 FSR 1 等比例放大和锐化 |
+| `-ExternalDisplay Scale` | 只超分，默认 FSR 1，可在启用 QuickSR 的构建中切换 |
 | `-ExternalDisplay FrameGen` | 默认只插帧，保持原游戏窗口大小和位置 |
 | `-ExternalDisplay Off` | 关闭随解帧启动的外部显示，原启动器默认值 |
 | `-FrameMultiplier 2` 或 `-FrameMultiplier 4` | 指定本次启动的插帧倍率，默认 4×，适用于 `Both` 和 `FrameGen` |
+| `-Upscaler FSR1` 或 `-Upscaler QuickSR` | 指定本次启动的超分后端。`external.cmd` 默认 FSR1，`ai.cmd` 默认 QuickSR |
 
 ```powershell
 # 独立使用，连接唯一一个已运行的原神客户端，不保存参数
@@ -43,6 +48,40 @@ Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上�
 .\fps-unlock.ps1 -Mode Configure -ExternalDisplay Off
 ```
 
+### 可选的 QuickSRNet Small 1.5×
+
+在 **Both** 或 **Scale** 下按 **Ctrl+Alt+F2** 切换 FSR 1 和 QuickSRNet，备用键为 **Ctrl+Alt+F11**。左上角的 **QSR 1.5×** 表示超分倍率，下面的 4× 或 2× 是插帧倍率，仍由 **Ctrl+Alt+F7** 独立控制。FSR 1 的原生、2K、4K 档位会保留，使用固定倍率的 QuickSR 期间不响应超采样切换。首次切换需等待 TensorRT 初始化。缺少匹配的引擎或推理失败时，程序会说明原因并继续用 FSR 1，插帧倍率不变。
+
+使用 [Qualcomm 官方 Small 1.5× 权重](https://github.com/quic/aimet-model-zoo/blob/develop/aimet_zoo_torch/quicksrnet/model/model_cards/quicksrnet_small_1.5x_w8a8.json)。外部程序在 GPU 上将原始帧转换为 FP16，经 TensorRT 放大一次，再用源分辨率的光流或几何数据在高分辨率下插帧。1366×768 对应 2049×1152，最后缩到 1080p 屏幕的等比例视口。模型处理完整画面，包括游戏文字。单帧模型在运动时可能闪烁，建议用同帧截图和实际移动画面共同评估。
+
+**从源码启用**　需要支持 CUDA 12 的 NVIDIA 显卡和驱动、x64 Python 3.12（含 pip）、VS C++ x64 编译工具和 Windows SDK。关闭外部显示后，在项目根目录运行下面的命令。首次下载和编译需要数 GB 空间。Python 包、预训练权重、SDK 文件和本机引擎均保存在 `work`。使用 AI 便携版时可跳过构建。
+
+```powershell
+.\external\quick\Setup.ps1 -Python python
+.\external.cmd -Upscaler QuickSR -FrameMultiplier 4
+# 另加一个偶数宽高的游戏窗口尺寸
+.\external\quick\Setup.ps1 -Python python -PlansOnly -Sizes 1536x864
+# 自检使用 1366x768 引擎
+.\work\external\ExternalDisplay.exe --test-quick
+```
+
+默认生成 1280×720、1366×768、1600×900 和 1920×1080 四个静态引擎。使用本机生成的可信计划，换显卡或 TensorRT 版本后重新构建。运行时无需 Python。可以给 `ExternalDisplay.exe <PID> Both Auto 4` 追加 `--quick` 直接使用 AI，或在新的空工作目录中追加 `--compare-quick` 测试 FSR、QuickSR、QuickSR、FSR 四段，每段预热后约 6 秒。窗口小于屏幕时 FSR 采用原生档，1080p 同分辨率时采用 2K 档，避免 1:1 跳过 FSR。对比会在本机写出同一帧的 source.png、fsr.png、quick.png，可能包含游戏 UID。测试结束后保留手动控制。常规启动不保存截图。
+
+### 实验性 RIFE 混合插帧
+
+便携版双击 `ai.cmd` 即可。从源码构建时，在上面的 TensorRT 构建环境中额外准备 7-Zip，关闭外部显示后执行以下命令。
+
+```powershell
+.\external\quick\Setup.ps1 -Python python -Hybrid
+.\external.cmd -Upscaler QuickSR -MotionBackend Hybrid -FrameMultiplier 4
+```
+
+**Ctrl+Alt+F1** 切换常规与混合插帧，备用键 **Ctrl+Alt+Insert**。**Ctrl+Alt+F2** 单独切换超分，**Ctrl+Alt+F7** 单独切换插帧倍率。左上角 **AI 4×** 表示混合插帧，**AI 2×** 表示仅生成 AI 中间帧。没有按性能自动降倍率的逻辑。混合模式需要支持 NVOFA 的显卡。仅共享接口有连续有效深度和运动矢量时，几何插帧仍优先。
+
+模型来自 [vs-mlrt 的 RIFE 4.22 Lite ONNX 导出](https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models)，使用 `rife_v2` 版本。构建时校验归档和 ONNX 文件的 SHA-256。程序在 512×288 上运行 [RIFE](https://github.com/hzwer/Practical-RIFE) 的四阶段网络，预测从中间时刻回到两个端点的位移和混合权重，再用 D3D11 采样高分辨率端点合成 ½ 帧。4× 下，NVOFA 分别对前后半段估计运动，生成 ¼、¾ 帧。2× 下跳过这两次光流。快速运动、细线、透明特效与遮挡边缘仍可能出现重影。模型加载或推理失败时保留常规插帧及所选倍率。
+
+运行 `work\external\ExternalDisplay.exe --test-hybrid` 可用 1366×768 的本机引擎检查平移时序、静态区域、推理次数和后端恢复。要实测，退出已有外部显示，在空目录运行 `ExternalDisplay.exe <PID> Both Auto 4 --compare-hybrid`，使用程序的完整路径。固定 QuickSR，依次采样混合、NVOFA、NVOFA、混合，每段约 6 秒。仅对照模式写出同一对原始帧生成的 `hybrid.png` 和 `nvofa.png`，可能包含 UID。完成后仍处于混合模式。
+
 ### 光流与回退
 
 双击 `external.cmd` 即可使用默认的 `Auto`。控制台出现 `Motion: NVOFA 4x4` 表示已初始化 NVIDIA 硬件光流。若渲染端主动共享了同帧颜色、深度和 MV，优先使用几何数据。命令行的 `-MotionBackend` 只影响本次启动，在 `Both` 和 `FrameGen` 下生效。切换前请退出上一次外部显示，游戏可以保持运行。
@@ -50,6 +89,7 @@ Windows 10/11 x64，兼容 Windows PowerShell 5.1 和 PowerShell 7。默认上�
 | 参数 | 选择方式 |
 | --- | --- |
 | `Auto` | 依次使用共享深度与 MV、NVOFA、HLSL。NVOFA 优先选择 4×4 网格，不支持时尝试 2×2 或 1×1 |
+| `Hybrid` | 用 RIFE 生成中间帧，4× 时由 NVOFA 生成另两张插帧，支持独立切换超分后端 |
 | `NVOFA2x2` | 仍优先使用共享深度与 MV，回退到 NVOFA 时优先用更密的 2×2 网格，开销通常更高 |
 | `HLSL` | 强制使用窗口捕获和 8×8 多尺度块匹配，跳过共享和硬件光流 |
 
@@ -172,8 +212,10 @@ try { & $exe $game.Id Both Auto 4 --compare } finally { Pop-Location }
 在项目根目录中运行以下命令，用 `-BackendArchive` 指定[固定版本的上游原始压缩包](https://github.com/z3lx/genshin-unlock/releases/download/7.2.0/mod.zip)。若 `cache` 下已有校验通过的 `mod-7.2.0.zip`，可以省略这个参数。
 
 ```powershell
-.\Package.ps1 -Version v1.1.0 -BackendArchive 'D:\Downloads\mod.zip'
+.\Package.ps1 -Version v1.2.0 -AI -Python python -BackendArchive 'D:\Downloads\mod.zip'
 ```
+
+打包 AI 版前先运行 `external\quick\Setup.ps1 -Hybrid` 准备依赖。打包脚本使用 [TensorRT 的 AMPERE_PLUS 硬件兼容模式](https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/inference-library/version-compatibility.html) 重新生成引擎，校验模型输入输出并运行混合自检。`-PortablePlans` 可指定之前由自己构建的兼容引擎目录。请仅使用可信的本地引擎。省略 `-AI` 则生成基础版。
 
 脚本单独编译外部显示程序，核对上游发布包的 SHA256，并将 Windows x64 ZIP 与校验文件写入 `work\releases`。可用 `-VsRoot` 指定编译工具目录。打包不会覆盖正在运行的显示程序，也不会复制游戏路径、个人配置或测试记录。
 

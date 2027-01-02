@@ -1,0 +1,21 @@
+QuickSRNet Small 1.5x
+Copyright (c) 2022 of Qualcomm Innovation Center, Inc. All rights reserved.
+AIMET Model Zoo, BSD 3-Clause. See QuickSRNet.txt.
+https://github.com/quic/aimet-model-zoo/tree/develop/aimet_zoo_torch/quicksrnet
+Source checkpoint: quicksrnet_small_1.5x_checkpoint_float32.pth.tar
+The packaged engines use FP16 and fuse the unshuffle with the final convolution.
+
+RIFE 4.22 Lite
+Copyright (c) 2021 hzwer. MIT. See RIFE.txt.
+https://github.com/hzwer/Practical-RIFE
+Weights from the rife_v2 ONNX model distributed in rife_v4.22_lite.7z:
+https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models
+The engine exports flow and visibility for recomposition in D3D11.
+The vs-mlrt application, its script and conversion tools are not included.
+
+NVIDIA components
+TensorRT 10.13.3.9 runtime for CUDA 12 and the statically linked CUDA Runtime
+12.9 are provided solely as components of this application and are subject to
+the included NVIDIA license terms. See NVIDIA-TensorRT.txt and NVIDIA-CUDA.txt.
+No separate redistribution rights are granted by this project.
+NVIDIA, CUDA and TensorRT are trademarks of NVIDIA Corporation.

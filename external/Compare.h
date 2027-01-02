@@ -7,7 +7,9 @@
 // Opt-in local benchmark only. Save one game frame processed three ways,
 // without the stats panel or the standalone pointer. Never capture the desktop.
 struct SamplingComparison {
-    bool active = false, saved = false;
+    bool active = false, saved = false, neural = false, motion = false;
+    static constexpr bool backends[]{false,true,true,false};
+    unsigned runs = 0, ai = 0, fields = 0;
     unsigned step = 0;
     static constexpr Sampling modes[]{Sampling::Native, Sampling::QHD, Sampling::UHD,
                                         Sampling::UHD, Sampling::QHD, Sampling::Native};
@@ -92,10 +94,45 @@ struct SamplingComparison {
         p.setSampling(old);
     }
 
+    static void snapshotQuick(Pipeline& p) {
+        auto target = p.gpu.make(p.output);
+        savePng(L"source.png",p.input,readback(p.gpu,p.current.tex.get()));
+        p.render(target.rtv.get(),false);
+        savePng(L"fsr.png",p.output,readback(p.gpu,target.tex.get()));
+        try {
+            p.setQuick(true);
+            p.prepareColor(false);
+            p.render(target.rtv.get(),false);
+            savePng(L"quick.png",p.output,readback(p.gpu,target.tex.get()));
+        } catch (...) {
+            p.setQuick(false);
+            throw;
+        }
+        p.setQuick(false);
+    }
+
+    static void snapshotMotion(Pipeline& p) {
+        // Already presented the pair. Compare the same midpoint using both
+        // paths without advancing either history or timing the PNG writes.
+        auto target = p.gpu.make(p.output);
+        p.synthesize(MotionPath::Hybrid,.5f);
+        p.render(target.rtv.get(),true);
+        savePng(L"hybrid.png",p.output,readback(p.gpu,target.tex.get()));
+        p.estimatePair(p.previous,p.current,p.flow,p.reverse);
+        p.synthesize(MotionPath::Nvofa,.5f);
+        p.render(target.rtv.get(),true);
+        savePng(L"nvofa.png",p.output,readback(p.gpu,target.tex.get()));
+    }
+
     // Observe completed source pairs rather than the number of capture events.
-    void sample(Display& d, Pipeline& p, unsigned rate, Sampling& selected) {
+    void sample(Display& d, Pipeline& p, unsigned rate, Sampling& selected, bool& quick, bool& hybrid,
+                bool pair) {
         if (!active) return;
-        if (selected != modes[step] || rate != 4) {
+        auto baseline = p.nativeScale ? Sampling::Native : Sampling::QHD;
+        if (rate != 4 || (motion ? (!quick || !p.sr || !p.nv || p.geometryPair ||
+                hybrid != !backends[step] || selected != Sampling::Native) :
+                ((neural && !p.scale) || selected != (neural ? baseline : modes[step]) ||
+                 quick != (neural && backends[step])))) {
             puts("Comparison cancelled by manual selection.");
             active = false;
             return;
@@ -110,10 +147,13 @@ struct SamplingComparison {
         }
         if (!warm) { warm = now; return; }
         if (!saved && now-warm > 1400) {
+            if (motion && !pair) return;
             source = p.input;
             screen = p.output;
             try {
-                snapshot(p);
+                if (motion) snapshotMotion(p);
+                else if (neural) snapshotQuick(p);
+                else snapshot(p);
             } catch (const winrt::hresult_error& e) {
                 printf("Comparison snapshot failed (0x%08x), returning to manual controls.\n",unsigned(e.code().value));
                 active = false;
@@ -132,6 +172,9 @@ struct SamplingComparison {
         if (!start) {
             start = prior = now;
             submitted = d.hud.counters.submitted;
+            runs = p.sr ? p.sr->runs : 0;
+            ai = p.hybrid ? p.hybrid->runs : 0;
+            fields = p.hybrid ? p.hybrid->fields : 0;
             valid = d.swap->GetFrameStatistics(&stats)==S_OK;
             shown = stats.PresentCount;
             return;
@@ -145,14 +188,21 @@ struct SamplingComparison {
         const UINT displayed = stats.PresentCount-shown;
         valid = valid && displayed && displayed <= sent+4;
         std::sort(gaps.begin(),gaps.end());
-        printf("BENCH %u %s %ux%u %ux %.3fs source=%.2f submit=%.2f displayed=%.2f src_p95=%.1fms max=%.1fms\n",
-               step+1,samplingName(selected),p.raster.w,p.raster.h,rate,seconds,
+        const auto size = p.sr ? p.sr->size : p.raster;
+        const auto name = motion ? (hybrid ? "Hybrid" : "NVOFA") :
+                          neural ? (quick ? "QuickSR" : "FSR1") : samplingName(selected);
+        printf("BENCH %u %s %ux%u %ux %.3fs source=%.2f submit=%.2f displayed=%.2f src_p95=%.1fms max=%.1fms src=%zu inference=%u\n",
+               step+1,name,size.w,size.h,rate,seconds,
                double(gaps.size())/seconds,sent/seconds,valid ? displayed/seconds : -1.,
-               gaps[(gaps.size()-1)*95/100],gaps.back());
+               gaps[(gaps.size()-1)*95/100],gaps.back(),gaps.size(),p.sr ? p.sr->runs-runs : 0u);
+        if (motion && p.hybrid) printf("RIFE pairs=%u NVOFA half-intervals=%u\n",
+                                      p.hybrid->runs-ai,p.hybrid->fields-fields);
         restart();
-        if (++step == std::size(modes)) {
+        if (++step == (neural || motion ? std::size(backends) : std::size(modes))) {
             active = false;
             puts("BENCH complete. Manual controls active.");
-        } else selected = modes[step];
+        } else if (motion) hybrid = !backends[step];
+        else if (neural) quick = backends[step];
+        else selected = modes[step];
     }
 };

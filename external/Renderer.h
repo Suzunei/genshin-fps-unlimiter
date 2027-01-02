@@ -1,11 +1,12 @@
 #pragma once
 #include "NvFlow.h"
 #include "Sampling.h"
+#include "quick/QuickSR.h"
 #include "dx11/SharedFrames.h"
 #include "SharedColor.h"
 #include "GeometryMidpoint.h"
 
-enum class MotionPath { Geometry, Nvofa, Hlsl };
+enum class MotionPath { Geometry, Nvofa, Hlsl, Hybrid };
 
 enum class MotionBackend { Auto, Nvofa2x2, Hlsl };
 
@@ -23,6 +24,21 @@ struct Pipeline {
     com_ptr<ID3D11PixelShader> sharedColor, geometryMidpoint;
     dx11capture::ipc::Notice latest{};
     bool geometryPair = false;
+    struct NeuralFrames {
+        QuickSR model;
+        Size size;
+        Texture now, prior, between, reduced;
+        bool ready = false;
+        unsigned runs = 0;
+    };
+    std::unique_ptr<NeuralFrames> sr;
+    struct HybridFrames {
+        Rife model;
+        Texture center, high, later, laterReverse;
+        bool laterReady = false;
+        unsigned runs = 0, fields = 0;
+    };
+    std::unique_ptr<HybridFrames> hybrid;
 
     Pipeline(Gpu& g, Size in, Size out, bool useFsr, bool useFg, MotionBackend backend = MotionBackend::Auto)
         : gpu(g), input(in), output(out),
@@ -89,16 +105,69 @@ struct Pipeline {
         setParams();
     }
 
+    void setHybrid(bool enable) {
+        if (enable == bool(hybrid)) return;
+        if (!enable) { hybrid.reset(); return; }
+        if (!generate || !nv) throw std::runtime_error("Hybrid requires NVOFA");
+        auto next = std::make_unique<HybridFrames>();
+        next->model.open(gpu);
+        next->center = gpu.make(input);
+        if (sr) next->high = gpu.make(sr->size);
+        next->later = gpu.make(nv->field,DXGI_FORMAT_R16G16B16A16_FLOAT);
+        next->laterReverse = gpu.make(nv->field,DXGI_FORMAT_R16G16B16A16_FLOAT);
+        hybrid = std::move(next);
+    }
+
+    void setQuick(bool enable) {
+        if (enable == bool(sr)) return;
+        if (enable) {
+            auto next = std::make_unique<NeuralFrames>();
+            next->model.open(gpu,input);
+            next->size = {input.w*3/2,input.h*3/2};
+            next->now = gpu.make(next->size);
+            if (generate) {
+                next->prior = gpu.make(next->size);
+                next->between = gpu.make(next->size);
+            }
+            if (next->size.w > area.w || next->size.h > area.h) next->reduced = gpu.make(area);
+            if (hybrid) hybrid->high = gpu.make(next->size);
+            sr = std::move(next);
+        } else {
+            sr.reset();
+            if (hybrid) hybrid->high = {};
+        }
+        setParams();
+    }
+
+    // Only advance history after duplicate rejection. The first valid pair
+    // after switching can bootstrap its previous endpoint from original RGB.
+    void prepareColor(bool pair) {
+        if (!sr) return;
+        if (pair) {
+            if (sr->ready) std::swap(sr->now,sr->prior);
+            else {
+                sr->model.run(gpu,previous,sr->prior);
+                ++sr->runs;
+            }
+        }
+        sr->model.run(gpu,current,sr->now);
+        ++sr->runs;
+        sr->ready = true;
+    }
+
     void setParams(float phase = .5f) {
         Gpu::Params p{float(input.w), float(input.h), float(area.w), float(area.h), x, y,
             nv ? float(nv->field.w * nv->grid) : 1.f, nv ? float(nv->field.h * nv->grid) : 1.f};
         p.phase = phase;
-        p.workW = float(raster.w);
-        p.workH = float(raster.h);
+        const auto work = sr ? sr->size : raster;
+        p.workW = float(work.w);
+        p.workH = float(work.h);
+        p.motionScale = sr ? 2.f/3.f : 1.f;
         gpu.ctx->UpdateSubresource(gpu.params.get(), 0, nullptr, &p, 0, 0);
     }
 
     void useHlsl(bool preservePair) {
+        hybrid.reset();
         nv.reset();
         reverse = {};
         flow = gpu.make(blocks, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -147,13 +216,38 @@ struct Pipeline {
 
     // Prepare motion once per source pair. All phases read these same two
     // originals and fields. A synthetic image never becomes a source.
-    MotionPath prepareMotion() {
+    void estimatePair(const Texture& a,const Texture& b,const Texture& f,const Texture& r) {
+        nv->execute(gpu,input,a,b);
+        gpu.draw(nv->decode,f.rtv.get(),nv->field,nv->forward,nv->costA);
+        gpu.draw(nv->decode,r.rtv.get(),nv->field,nv->backward,nv->costB);
+    }
+
+    MotionPath prepareMotion(unsigned rate = 4) {
         if (geometryPair) return MotionPath::Geometry;
+        if (hybrid) {
+            try {
+                auto& h = *hybrid;
+                h.model.run(gpu,previous,current,sr ? sr->prior : previous,sr ? sr->now : current,
+                            sr ? h.high : h.center,sr ? sr->size : input);
+                ++h.runs;
+            } catch (const std::exception& e) {
+                fprintf(stderr,"RIFE error: %s. Continuing with NVOFA.\n",e.what());
+                hybrid.reset();
+            }
+        }
         if (nv) {
             try {
-                nv->execute(gpu, input, previous, current);
-                gpu.draw(nv->decode, flow.rtv.get(), nv->field, nv->forward, nv->costA);
-                gpu.draw(nv->decode, reverse.rtv.get(), nv->field, nv->backward, nv->costB);
+                if (hybrid) {
+                    auto& h = *hybrid;
+                    if (rate == 4) {
+                        if (sr) gpu.draw(h.model.reduce,h.center.rtv.get(),input,h.high);
+                        estimatePair(previous,h.center,flow,reverse);
+                        h.laterReady = false;
+                        ++h.fields;
+                    }
+                    return MotionPath::Hybrid;
+                }
+                estimatePair(previous,current,flow,reverse);
                 return MotionPath::Nvofa;
             } catch (const std::exception& e) {
                 printf("NVOFA error (%s), falling back for this capture session.\n", e.what());
@@ -167,15 +261,49 @@ struct Pipeline {
 
     void synthesize(MotionPath path, float phase) {
         setParams(phase);
+        const auto& a = sr ? sr->prior : previous;
+        const auto& b = sr ? sr->now : current;
+        auto target = (sr ? sr->between : middle).rtv.get();
+        auto size = sr ? sr->size : input;
         switch (path) {
+        case MotionPath::Hybrid: {
+            auto& h = *hybrid;
+            const auto& center = sr ? h.high : h.center;
+            if (phase == .5f) {
+                gpu.ctx->CopyResource((sr ? sr->between : middle).tex.get(),center.tex.get());
+                break;
+            }
+            // The local time in either half interval is 0.5 at 1/4 and 3/4.
+            const bool late = phase > .5f;
+            // Leave the two earlier presents in the flip queue before asking
+            // NVOFA to process the second half. It is never needed for 2x.
+            if (late && !h.laterReady) {
+                try {
+                    estimatePair(h.center,current,h.later,h.laterReverse);
+                    h.laterReady = true;
+                    ++h.fields;
+                } catch (const std::exception& e) {
+                    printf("NVOFA error on second half (%s), recovering on HLSL.\n",e.what());
+                    useHlsl(true);
+                    setParams();
+                    gpu.draw(gpu.findMotion,flow.rtv.get(),blocks,current,previous);
+                    synthesize(MotionPath::Hlsl,phase);
+                    return;
+                }
+            }
+            setParams(2*phase - (late ? 1.f : 0.f));
+            gpu.draw(nv->interpolate,target,size,late ? b : center,late ? center : a,
+                     late ? h.later : flow,late ? h.laterReverse : reverse);
+            break;
+        }
         case MotionPath::Geometry:
-            gpu.draw(geometryMidpoint, middle.rtv.get(), input, current, previous, geometry, oldGeometry);
+            gpu.draw(geometryMidpoint, target, size, b, a, geometry, oldGeometry);
             break;
         case MotionPath::Nvofa:
-            gpu.draw(nv->interpolate, middle.rtv.get(), input, current, previous, flow, reverse);
+            gpu.draw(nv->interpolate, target, size, b, a, flow, reverse);
             break;
         case MotionPath::Hlsl:
-            gpu.draw(gpu.midpoint, middle.rtv.get(), input, current, previous, flow);
+            gpu.draw(gpu.midpoint, target, size, b, a, flow);
             break;
         }
     }
@@ -191,6 +319,16 @@ struct Pipeline {
         if (area != output) {
             const float black[4]{0,0,0,1};
             gpu.ctx->ClearRenderTargetView(target, black);
+        }
+        if (sr) {
+            const auto& high = synthetic ? sr->between : sr->now;
+            if (sr->reduced.tex) {
+                gpu.draw(gpu.resolveArea,sr->reduced.rtv.get(),area,high);
+                gpu.draw(gpu.sharpen,target,area,sr->reduced,{}, {}, {},x,y);
+            } else {
+                gpu.draw(sr->size == area ? gpu.sharpen : gpu.copy,target,area,high,{}, {}, {},x,y);
+            }
+            return;
         }
         if (!scale) {
             gpu.draw(gpu.copy, target, area, frame, {}, {}, {}, x, y);

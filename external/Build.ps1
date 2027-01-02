@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([string]$VsRoot = '', [switch]$TestLayer, [switch]$Hook, [switch]$TestHook, [switch]$RuntimeTest, [switch]$TestNative, [string]$ReShadeSdk = '', [switch]$Native,
-      [switch]$LabHost, [switch]$LiveNative, [switch]$TestLiveNative)
+      [switch]$LabHost, [switch]$LiveNative, [switch]$TestLiveNative, [string]$QuickRoot = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $extra = @()
@@ -77,6 +77,15 @@ if ($LabHost -or $LiveNative) {
 if (!$Hook -and !$TestLayer -and !$RuntimeTest -and !$LabHost -and !$LiveNative) {
     $shaders = 'Triangle', 'Copy', 'FindMotion', 'Midpoint', 'CheckFrame', 'HudCopy', 'FlowLuma', 'DecodeFlow', 'OpticalMidpoint', 'SharedColor', 'GeometryMidpoint', 'PackVS', 'PackFrame', 'Upscale', 'ResolveArea', 'Sharpen'
 }
+if ($program -eq 'ExternalDisplay.exe') {
+    if (!$QuickRoot -and (Test-Path "$root\work\quick\enabled")) { $QuickRoot = "$root\work\quick" }
+    if ($QuickRoot) {
+        $cuda = "$QuickRoot\sdk\nvidia"
+        $extra += @('/DWITH_QUICKSR',"/external:I$QuickRoot\include","/external:I$cuda\cuda_runtime\include",
+                    "/external:I$cuda\cuda_nvcc\include",'/external:W0',"$cuda\cuda_runtime\lib\x64\cudart_static.lib")
+        $shaders += 'PackRgb','UnpackRgb','PackPair','RifeMidpoint','ReduceCenter'
+    }
+}
 $kits = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
 $sdk = Get-ChildItem -LiteralPath (Join-Path $kits 'Include') -Directory |
     Where-Object {
@@ -111,12 +120,14 @@ Push-Location -LiteralPath $out
 try {
     foreach ($shader in $shaders) {
         $profile = if ($shader -in 'Triangle', 'PackVS', 'ReprojectVS') { 'vs_5_0' }
-            elseif ($shader -in 'CameraCS', 'CheckFrame') { 'cs_5_0' } else { 'ps_5_0' }
+            elseif ($shader -in 'CameraCS', 'CheckFrame','PackRgb','PackPair') { 'cs_5_0' } else { 'ps_5_0' }
         $file = if ($TestLayer) { 'dx11\LayerTest.hlsl' }
             elseif ($shader -in 'CameraPS', 'CameraCS') { 'dx11\CameraTest.hlsl' }
             elseif ($shader -in 'PackVS', 'PackFrame') { 'dx11\PackFrame.hlsl' }
             elseif ($shader -in 'NativeScene','CameraDepthPS') { 'dx11\native\NativeTest.hlsl' }
             elseif ($shader -in 'ReprojectVS','ReprojectPS') { 'dx11\native\Reproject.hlsl' }
+            elseif ($shader -in 'PackRgb','UnpackRgb') { 'quick\Convert.hlsl' }
+            elseif ($shader -in 'PackPair','RifeMidpoint','ReduceCenter') { 'quick\Rife.hlsl' }
             elseif ($shader -eq 'CheckFrame') { 'CheckFrame.hlsl' }
             elseif ($shader -eq 'DecodeFlow') { 'DecodeFlow.hlsl' }
             else { 'Screen.hlsl' }

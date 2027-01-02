@@ -30,12 +30,14 @@ inline void require(bool condition, const char* description) {
 
 inline void testHotkeys() {
     using Keys = DisplayHotkeys;
-    for (int mask = 0; mask < 256; ++mask) {
+    for (int mask = 0; mask < 4096; ++mask) {
         const auto available = [&](HWND, int id, UINT mods, UINT key) {
             require(mods == (MOD_ALT | MOD_CONTROL | MOD_NOREPEAT), "Unexpected hotkey modifiers");
             if (id == 1) return bool(mask & (key == VK_F8 ? 1 : 2));
             if (id == 2) return bool(mask & (key == VK_END ? 4 : 8));
             if (id == 4) return bool(mask & (key == VK_F5 ? 64 : 128));
+            if (id == 5) return bool(mask & (key == VK_F2 ? 256 : 512));
+            if (id == 6) return bool(mask & (key == VK_F1 ? 1024 : 2048));
             require(id == 3, "Invalid shortcut id");
             return bool(mask & (key == VK_F7 ? 16 : 32));
         };
@@ -43,6 +45,12 @@ inline void testHotkeys() {
         auto exit = Keys::select(2, available);
         auto rate = Keys::select(3, available);
         auto quality = Keys::select(4, available);
+        auto backend = Keys::select(5, available);
+        auto hybrid = Keys::select(6, available);
+        require((hybrid ? hybrid->key : 0) == ((mask & 1024) ? VK_F1 : (mask & 2048) ? VK_INSERT : 0u),
+                "Hybrid key selection failed");
+        require((backend ? backend->key : 0) == ((mask & 256) ? VK_F2 : (mask & 512) ? VK_F11 : 0u),
+                "Backend key selection failed");
         require((quality ? quality->key : 0) == ((mask & 64) ? VK_F5 : (mask & 128) ? VK_F3 : 0u),
                 "Sampling key selection failed");
         require((rate ? rate->key : 0) == ((mask & 16) ? VK_F7 : (mask & 32) ? VK_F6 : 0u),
@@ -52,7 +60,7 @@ inline void testHotkeys() {
         require((exit ? exit->key : 0) == ((mask & 4) ? VK_END : (mask & 8) ? VK_F10 : 0u),
                 "Exit fallback failed");
     }
-    puts("PASS: all 256 shortcut availability combinations.");
+    puts("PASS: all 4096 shortcut availability combinations.");
 }
 
 // Known 32 px motion on a linear ramp. The center should be 80 after

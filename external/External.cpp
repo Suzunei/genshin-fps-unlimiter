@@ -3,6 +3,7 @@
 #include "Pacing.h"
 #include "WindowTest.h"
 #include "Compare.h"
+#include "quick/Test.h"
 #include "FrameReceiver.h"
 #include "IpcTest.h"
 #include <chrono>
@@ -83,15 +84,27 @@ static void testPacing(Gpu& gpu) {
     bool enabled = true;
     unsigned selected = 4;
     Sampling quality = Sampling::Native;
+    bool quick = false;
+    bool hybrid = false;
     auto send = [&](UINT id) {
         check_bool(PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, id, 0));
-        require(messages(enabled, &selected, &quality), "Unexpected quit");
+        require(messages(enabled, &selected, &quality, &quick, &hybrid), "Unexpected quit");
     };
     require(messages(enabled,&selected), "Could not create local queue");
     send(4);
     require(quality==Sampling::QHD && selected==4, "2K changed 4x");
+    send(5);
+    send(4);
+    require(quick && quality==Sampling::QHD && selected==4, "QuickSR changed 2K or 4x");
+    send(6);
+    require(hybrid && quick && selected==4,"Hybrid reset QuickSR or multiplier");
     send(3);
     require(quality==Sampling::QHD && selected==2 && enabled, "4x to 2x changed quality");
+    require(quick && hybrid, "2x reset neural selection");
+    send(6);
+    require(!hybrid && quick && selected==2,"Motion reset QuickSR or multiplier");
+    send(5);
+    require(!quick && quality==Sampling::QHD && selected==2, "FSR restore changed 2x");
     send(4);
     require(quality==Sampling::UHD && selected==2, "4K changed 2x");
     send(1);
@@ -141,7 +154,8 @@ struct TimerResolution {
     ~TimerResolution() { timeEndPeriod(1); }
 };
 
-static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend backend, unsigned rate, bool benchmark) {
+static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend backend, unsigned rate,
+               bool benchmark, bool compareQuick, bool quick, bool hybrid, bool compareHybrid) {
     // Avoid stacking two overlays on the same game when a shortcut is started twice.
     auto name = L"Local\\GenshinExternalDisplay-" + std::to_wstring(game.pid);
     winrt::handle instance{CreateMutexW(nullptr, FALSE, name.c_str())};
@@ -150,17 +164,19 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
         puts("该游戏窗口已有外部显示在运行，请使用原控制台中的快捷键。");
         return 0;
     }
-    DisplayHotkeys hotkeys(generate);
+    DisplayHotkeys hotkeys(generate,scale);
     Sampling quality = Sampling::Native;
     SamplingComparison comparison;
-    comparison.active = benchmark;
+    comparison.active = benchmark || compareQuick || compareHybrid;
+    comparison.motion = compareHybrid;
+    comparison.neural = compareQuick;
     if (!generate) rate = 1;
     else printf("Manual multiplier: %ux\n",rate);
     bool enabled = true;
     auto deadline = Clock::now() + 60s;
     while (!game.find()) {
         if (Clock::now() > deadline) throw std::runtime_error("No game window found within 60 s.");
-        if (!messages(enabled, &rate, &quality)) return 0;
+        if (!messages(enabled, &rate, &quality, &quick, &hybrid)) return 0;
         Sleep(100);
     }
 
@@ -175,11 +191,11 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
     FrameChange compare;
     int repeats = 0;
     auto lastFrame = Clock::now(), stats = lastFrame, nextCheck = lastFrame;
-    int frames = 0, generated = 0, geometric = 0, optical = 0;
+    int frames = 0, generated = 0, geometric = 0, optical = 0, ai = 0;
     FrameReceiver receiver(game.pid);
     GUID stream{};
     bool paused = false;
-    while (messages(enabled, &rate, &quality) && game.alive()) {
+    while (messages(enabled, &rate, &quality, &quick, &hybrid) && game.alive()) {
         auto now = Clock::now();
         RECT client = screenClient(game.hwnd);
         Size input = extent(client);
@@ -218,6 +234,8 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
             pipe.reset();
             display = std::make_unique<Display>(gpu, bounds, game.hwnd);
             pipe = std::make_unique<Pipeline>(gpu, input, extent(bounds), scale, generate, backend);
+            if (comparison.active && compareQuick)
+                quality = pipe->nativeScale ? Sampling::Native : Sampling::QHD;
             if (enlarge) {
                 const LONG x = LONG(pipe->x), y = LONG(pipe->y);
                 const RECT viewport{x,y,x+LONG(pipe->area.w),y+LONG(pipe->area.h)};
@@ -230,6 +248,39 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
             printf("%ux%u -> %ux%u @ %.0f Hz | FSR 1: %s | motion interpolation: %s\n",
                 input.w, input.h, pipe->area.w, pipe->area.h, monitor.hz, pipe->scale ? "on" : "1:1",
                 generate ? (rate == 4 ? "manual 4x" : "manual 2x") : "off");
+        }
+        auto stopQuick = [&] {
+            pipe->setQuick(false);
+            quick = false;
+            comparison.active = false;
+            printf("Using FSR 1 | %s | %ux\n",samplingName(quality),rate);
+        };
+        if (quick != bool(pipe->sr)) {
+            try {
+                pipe->setQuick(quick);
+                if (display->visible && quick) pipe->prepareColor(false);
+                printf("Backend: %s | %ux\n",quick ? "QuickSRNet 1.5x" : "FSR 1",rate);
+            } catch (const std::exception& e) {
+                fprintf(stderr,"QuickSR unavailable: %s\n",e.what());
+                stopQuick();
+            } catch (const winrt::hresult_error& e) {
+                fprintf(stderr,"QuickSR initialization HRESULT 0x%08x\n",unsigned(e.code().value));
+                stopQuick();
+            }
+            if (display->visible) display->present(*pipe,false,1,rate);
+        }
+        if (hybrid != bool(pipe->hybrid)) {
+            try {
+                pipe->setHybrid(hybrid);
+                printf("Interpolation: %s | %ux\n",hybrid ? "RIFE 4.22 Lite" : "standard",rate);
+            } catch (const std::exception& e) {
+                fprintf(stderr,"Hybrid unavailable: %s\n",e.what());
+                hybrid = comparison.active = false;
+            } catch (const winrt::hresult_error& e) {
+                fprintf(stderr,"Hybrid HRESULT 0x%08x\n",unsigned(e.code().value));
+                hybrid = comparison.active = false;
+            }
+            if (display->visible) display->present(*pipe,false,1,rate);
         }
         if (quality != pipe->sampling) {
             try {
@@ -263,7 +314,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
                 stream = shared->stream;
                 capture.reset();
                 stats = Clock::now();
-                frames = generated = geometric = optical = repeats = fours = twos = 0;
+                frames = generated = geometric = optical = ai = repeats = fours = twos = 0;
                 puts("Source: D3D11 shared color, depth + MV when available.");
             }
             stamp = shared->stamp;
@@ -287,7 +338,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
                 comparison.restart();
                 capture = std::make_unique<Capture>(gpu, game.hwnd);
                 stats = lastFrame = Clock::now();
-                frames = generated = geometric = optical = repeats = fours = twos = 0;
+                frames = generated = geometric = optical = ai = repeats = fours = twos = 0;
             }
             event = capture->ready->get();
             const bool menu = display->pointer && display->pointer->shown();
@@ -330,11 +381,18 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
         lastFrame = Clock::now();
         const bool insert = generate && timing.accept(stamp);
         if (GetForegroundWindow() != game.hwnd) continue;
+        try {
+            pipe->prepareColor(insert);
+        } catch (const std::exception& e) {
+            fprintf(stderr,"QuickSR inference error: %s\n",e.what());
+            stopQuick();
+        }
         const double seconds = std::chrono::duration<double>(lastFrame.time_since_epoch()).count();
         display->hud.source(display->swap.get(), rate, seconds);
         const UINT sync = insert ? timing.syncInterval(rate,monitor.hz) : 1u;
         if (insert) {
-            const auto path = pipe->prepareMotion();
+            const auto path = pipe->prepareMotion(rate);
+            if (hybrid && !pipe->hybrid) hybrid = comparison.active = false;
             const double period = timing.interval;
             // When locked to refresh, Present paces the queue. Waiting on the
             // WGC event here would allow duplicates to shorten a frame.
@@ -342,10 +400,15 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
             bool interrupted = false;
             for (unsigned i = 1; i < rate; ++i) {
                 pipe->synthesize(path, float(i)/float(rate));
+                if (hybrid && !pipe->hybrid) hybrid = comparison.active = false;
                 display->present(*pipe, true, sync, rate);
                 ++generated;
                 if (path == MotionPath::Geometry) ++geometric;
                 if (path == MotionPath::Nvofa) ++optical;
+                if (path == MotionPath::Hybrid) {
+                    if (2*i == rate) ++ai;
+                    else if (pipe->hybrid) ++optical;
+                }
                 if (timed) {
                     auto due = lastFrame + std::chrono::duration<double>(period * double(i) / rate);
                     auto rest = std::chrono::duration_cast<std::chrono::milliseconds>(due - Clock::now());
@@ -359,7 +422,7 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
         }
         display->present(*pipe, false, sync, rate);
         ++frames;
-        if (comparison.active) comparison.sample(*display, *pipe, rate, quality);
+        if (comparison.active) comparison.sample(*display, *pipe, rate, quality, quick, hybrid, insert);
         double elapsed = std::chrono::duration<double>(Clock::now() - stats).count();
         if (elapsed >= 5) {
             printf("Source %.1f/s + generated %.1f/s = submitted %.1f/s\n",
@@ -370,11 +433,11 @@ static int run(Gpu& gpu, Game game, bool scale, bool generate, MotionBackend bac
                 printf("HUD: input %.1f | %s %.1f | %ux\n",hud.input*.1,
                        hud.confirmed ? "displayed" : "submitted",hud.output*.1,hud.rate);
             if (generate)
-                printf("Depth + MV: %d, NVOFA: %d, HLSL: %d | WGC repeats: %d | sync: %u\n",
-                       geometric, optical, generated-geometric-optical, repeats, sync);
+                printf("Depth + MV: %d, NVOFA: %d, RIFE: %d, HLSL: %d | WGC repeats: %d | sync: %u\n",
+                       geometric, optical, ai, generated-geometric-optical-ai, repeats, sync);
             if (generate)
                 printf("Pairs: 4x=%d 2x=%d real-only=%d\n", fours, twos, frames-fours-twos);
-            frames = generated = geometric = optical = repeats = fours = twos = 0;
+            frames = generated = geometric = optical = ai = repeats = fours = twos = 0;
         }
     }
     return 0;
@@ -393,6 +456,8 @@ int main(int argc, char** argv) {
         gpu.ctx.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
         if (argc == 3 && !strcmp(argv[1], "--test-publisher")) return testPublisher(gpu, argv[2]);
         if (argc == 2 && !strcmp(argv[1], "--test-ipc")) { testIpc(gpu); return 0; }
+        if (argc == 2 && !strcmp(argv[1], "--test-quick")) { testQuick(gpu); return 0; }
+        if (argc == 2 && !strcmp(argv[1], "--test-hybrid")) { testQuick(gpu,true); return 0; }
         if (argc == 2 && (!strcmp(argv[1], "--test") || !strcmp(argv[1], "--test-nvofa"))) {
             testPacing(gpu);
             testFrameHud(gpu);
@@ -407,26 +472,32 @@ int main(int argc, char** argv) {
         if (!cap::GraphicsCaptureSession::IsSupported()) throw std::runtime_error("WGC unsupported.");
         if (argc == 2 && !strcmp(argv[1], "--test-window")) { testWindow(gpu); return 0; }
         const bool benchmark = argc == 6 && !strcmp(argv[5], "--compare");
-        if (argc < 3 || (argc > 5 && !benchmark))
-            throw std::runtime_error("Expected PID mode [Auto|NVOFA2x2|HLSL] [2|4] [--compare].");
+        const bool compareQuick = argc == 6 && !strcmp(argv[5], "--compare-quick");
+        const bool compareHybrid = argc == 6 && !strcmp(argv[5],"--compare-hybrid");
+        const bool quick = compareHybrid || (argc == 6 && !strcmp(argv[5], "--quick"));
+        if (argc < 3 || (argc > 5 && !benchmark && !compareQuick && !quick))
+            throw std::runtime_error("Expected PID mode [Auto|NVOFA2x2|HLSL|Hybrid] [2|4] [--compare|--compare-quick|--compare-hybrid|--quick].");
         unsigned rate = 4;
         if (argc >= 5) {
             if (!strcmp(argv[4], "2")) rate = 2;
             else if (strcmp(argv[4], "4")) throw std::runtime_error("Frame multiplier must be 2 or 4.");
         }
         MotionBackend backend = MotionBackend::Auto;
+        const bool hybrid = compareHybrid || (argc >= 4 && !_stricmp(argv[3],"Hybrid"));
         if (argc >= 4) {
             if (!_stricmp(argv[3], "HLSL")) backend = MotionBackend::Hlsl;
             else if (!_stricmp(argv[3], "NVOFA2x2")) backend = MotionBackend::Nvofa2x2;
-            else if (_stricmp(argv[3], "Auto")) throw std::runtime_error("Invalid motion backend.");
+            else if (_stricmp(argv[3], "Auto") && _stricmp(argv[3],"Hybrid")) throw std::runtime_error("Invalid motion backend.");
         }
         DWORD pid = std::stoul(argv[1]);
         bool both = !_stricmp(argv[2], "Both");
         bool scale = both || !_stricmp(argv[2], "Scale");
         bool generate = both || !_stricmp(argv[2], "FrameGen");
         if (!pid || !(scale || generate)) throw std::runtime_error("Invalid game PID or mode.");
-        if (benchmark && (!both || rate != 4)) throw std::runtime_error("Comparison requires Both and 4x.");
-        return run(gpu, Game{pid}, scale, generate, backend, rate, benchmark);
+        if ((benchmark || compareQuick || compareHybrid) && (!both || rate != 4)) throw std::runtime_error("Comparison requires Both and 4x.");
+        if (hybrid && !generate) throw std::runtime_error("Hybrid requires frame generation");
+        if (quick && !scale) throw std::runtime_error("QuickSR requires Both or Scale.");
+        return run(gpu, Game{pid}, scale, generate, backend, rate, benchmark, compareQuick, quick, hybrid, compareHybrid);
     } catch (const winrt::hresult_error& e) {
         fprintf(stderr, "External display HRESULT 0x%08x: %s\n",
                 unsigned(e.code().value), winrt::to_string(e.message()).c_str());

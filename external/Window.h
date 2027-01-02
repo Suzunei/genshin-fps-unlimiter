@@ -182,6 +182,9 @@ struct Display {
         }
         p.render(back.get(), intermediate);
         hud.counters.values.sampling = p.raster == p.area ? Sampling::Native : p.sampling;
+        hud.counters.values.quick = bool(p.sr);
+        hud.counters.values.passthrough = !p.scale;
+        hud.counters.values.hybrid = bool(p.hybrid) && !p.geometryPair;
         hud.draw(p.gpu,back.get());
         HRESULT result = swap->Present(sync, 0);
         check_hresult(result);
@@ -221,7 +224,8 @@ inline RECT screenClient(HWND hwnd) {
     return client;
 }
 
-inline bool messages(bool& enabled, unsigned* multiplier = nullptr, Sampling* sampling = nullptr) {
+inline bool messages(bool& enabled, unsigned* multiplier = nullptr, Sampling* sampling = nullptr,
+                     bool* quick = nullptr, bool* hybrid = nullptr) {
     MSG msg{};
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT || (msg.message == WM_HOTKEY && msg.wParam == 2)) return false;
@@ -232,7 +236,12 @@ inline bool messages(bool& enabled, unsigned* multiplier = nullptr, Sampling* sa
             *multiplier = *multiplier == 4 ? 2u : 4u;
             printf("Manual multiplier: %ux\n", *multiplier);
         } else if (msg.message == WM_HOTKEY && msg.wParam == 4 && sampling) {
-            *sampling = nextSampling(*sampling);
+            if (quick && *quick) puts("QuickSRNet 使用固定 1.5x。切回 FSR 1 后可调整超采样。");
+            else *sampling = nextSampling(*sampling);
+        } else if (msg.message == WM_HOTKEY && msg.wParam == 5 && quick) {
+            *quick = !*quick;
+        } else if (msg.message == WM_HOTKEY && msg.wParam == 6 && hybrid) {
+            *hybrid = !*hybrid;
         } else DispatchMessageW(&msg);
     }
     return true;

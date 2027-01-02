@@ -40,6 +40,7 @@ inline void testFrameHud(Gpu& gpu) {
     auto raw = paint({600,2398,4,false});
     auto qhd = paint({600,2398,4,true,Sampling::QHD});
     auto uhd = paint({600,2398,4,true,Sampling::UHD});
+    require(paint({600,2398,4,true,Sampling::UHD,true})!=uhd,"QuickSR HUD label missing");
     require(qhd!=uhd && image!=qhd && image!=uhd, "HUD sampling labels missing");
     unsigned labels = 0, digits = 0, rates = 0;
     for (unsigned y=0;y<92;y++) for (unsigned x=0;x<320;x++) {

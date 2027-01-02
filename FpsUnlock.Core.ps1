@@ -63,14 +63,20 @@ function Start-FpsExternalDisplay {
     param(
         [string]$Program,
         [ValidateSet('Scale', 'FrameGen', 'Both')][string]$DisplayMode,
-        [ValidateSet('Auto', 'NVOFA2x2', 'HLSL')][string]$MotionBackend = 'Auto',
-        [ValidateSet('2','4')][string]$FrameMultiplier = '4'
+        [ValidateSet('Auto', 'NVOFA2x2', 'HLSL', 'Hybrid')][string]$MotionBackend = 'Auto',
+        [ValidateSet('2','4')][string]$FrameMultiplier = '4',
+        [ValidateSet('FSR1','QuickSR')][string]$Upscaler = 'FSR1'
     )
     $games = @(Get-Process -Name YuanShen, GenshinImpact -ErrorAction SilentlyContinue)
     if ($games.Count -ne 1) { throw '请先正常启动一个原神客户端，进入窗口化游戏后再运行外部显示。' }
     Write-Host "外部显示 $DisplayMode。请切回游戏，实际可用的快捷键见下方。"
     Write-Host '超分需使用小于桌面的窗口。菜单中保持超分和插帧，光标随画面映射。按暂停快捷键可返回原窗口。'
-    & $Program $games[0].Id $DisplayMode $MotionBackend $FrameMultiplier
+    $options = @()
+    if ($Upscaler -eq 'QuickSR') {
+        if ($DisplayMode -eq 'FrameGen') { throw 'QuickSR 需要 -ExternalDisplay Both 或 Scale。' }
+        $options += '--quick'
+    }
+    & $Program $games[0].Id $DisplayMode $MotionBackend $FrameMultiplier @options
     if ($LASTEXITCODE -ne 0) { throw "外部显示退出码 $LASTEXITCODE。请查看上方的错误详情，检查窗口模式及系统捕获权限。" }
 }
 

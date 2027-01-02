@@ -23,10 +23,12 @@ param(
     [switch]$NonInteractive,
     [ValidateSet('Off', 'Scale', 'FrameGen', 'Both')]
     [string]$ExternalDisplay = 'Off',
-    [ValidateSet('Auto', 'NVOFA2x2', 'HLSL')]
+    [ValidateSet('Auto', 'NVOFA2x2', 'HLSL', 'Hybrid')]
     [string]$MotionBackend = 'Auto',
     [ValidateSet('2','4')]
-    [string]$FrameMultiplier = '4'
+    [string]$FrameMultiplier = '4',
+    [ValidateSet('FSR1','QuickSR')]
+    [string]$Upscaler = 'FSR1'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'FpsUnlock.Core.ps1')
@@ -36,6 +38,9 @@ try {
     if ($BackendArchive -and $Mode -ne 'Install') { throw '-BackendArchive 仅用于 -Mode Install。' }
     if ($PSBoundParameters.ContainsKey('FrameMultiplier') -and $Mode -notin @('Launch','External')) {
         throw '-FrameMultiplier 仅用于本次启动，请搭配 Launch 或 External。'
+    }
+    if ($PSBoundParameters.ContainsKey('Upscaler') -and $Mode -notin @('Launch','External')) {
+        throw '-Upscaler 仅用于本次启动，请搭配 Launch 或 External。'
     }
     if ($PSBoundParameters.ContainsKey('MotionBackend') -and $Mode -notin @('Launch', 'External')) {
         throw '-MotionBackend 仅用于本次启动，请搭配 Launch 或 External。'
@@ -50,7 +55,7 @@ try {
             if (!$PSBoundParameters.ContainsKey('ExternalDisplay')) { $ExternalDisplay = 'Both' }
             if ($ExternalDisplay -eq 'Off') { throw '独立模式请选择 Scale、FrameGen 或 Both。' }
             $program = Get-FpsExternalProgram -Root $PSScriptRoot
-            Start-FpsExternalDisplay -Program $program -DisplayMode $ExternalDisplay -MotionBackend $MotionBackend -FrameMultiplier $FrameMultiplier
+            Start-FpsExternalDisplay -Program $program -DisplayMode $ExternalDisplay -MotionBackend $MotionBackend -FrameMultiplier $FrameMultiplier -Upscaler $Upscaler
         }
         return
     }
@@ -100,6 +105,9 @@ try {
     $settings.gamePath = Resolve-FpsGamePath -Path $settings.gamePath
     if (!$backend) { $backend = Install-FpsBackend -Root $PSScriptRoot }
     Assert-FpsGameVersion -GamePath $settings.gamePath -BackendVersion $backend.version
+    if ($Upscaler -eq 'QuickSR' -and $settings.externalDisplay -notin @('Both','Scale')) {
+        throw 'QuickSR 需要 -ExternalDisplay Both 或 Scale。'
+    }
     if ($settings.externalDisplay -ne 'Off') { $program = Get-FpsExternalProgram -Root $PSScriptRoot }
     Write-FpsJson -Path (Join-Path $PSScriptRoot 'settings.json') -Value $settings
     Write-FpsBackendConfig -Backend $backend -Settings $settings
@@ -115,7 +123,7 @@ try {
     }
     Write-Host '已检测到游戏进程。进入游戏后用帧率计确认实际 FPS，关闭游戏内垂直同步及其他帧率限制。'
     if ($settings.externalDisplay -ne 'Off') {
-        Start-FpsExternalDisplay -Program $program -DisplayMode $settings.externalDisplay -MotionBackend $MotionBackend -FrameMultiplier $FrameMultiplier
+        Start-FpsExternalDisplay -Program $program -DisplayMode $settings.externalDisplay -MotionBackend $MotionBackend -FrameMultiplier $FrameMultiplier -Upscaler $Upscaler
     }
 } catch {
     Write-Error $_.Exception.Message -ErrorAction Continue
